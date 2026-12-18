@@ -67,8 +67,7 @@ auto guess_file_type(const std::filesystem::path &path) noexcept -> std::optiona
            && steps.headpart == btu::nif::HeadpartStatus::No && !steps.optimize;
 }
 
-[[nodiscard]] auto human_readable_step_string(const btu::nif::OptimizationSteps &steps) noexcept
-    -> std::string
+[[nodiscard]] auto human_readable_step_string(const btu::nif::OptimizationSteps &steps) noexcept -> std::string
 {
     auto strs = std::vector<std::string>{};
 

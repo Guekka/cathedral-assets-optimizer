@@ -11,9 +11,8 @@ vcpkg_from_github(
   HEAD_REF
   main)
 
-vcpkg_cmake_configure(
-  SOURCE_PATH "${SOURCE_PATH}"
-  OPTIONS -DBUILD_TESTING=OFF -DCMAKE_INSTALL_LIBDIR=lib)
+vcpkg_cmake_configure(SOURCE_PATH "${SOURCE_PATH}" OPTIONS -DBUILD_TESTING=OFF
+                      -DCMAKE_INSTALL_LIBDIR=lib)
 vcpkg_cmake_install()
 vcpkg_copy_pdbs()
 vcpkg_cmake_config_fixup(CONFIG_PATH "lib/cmake/bethutil")
