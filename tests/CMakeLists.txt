@@ -1,6 +1,8 @@
 find_package(bethutil CONFIG REQUIRED)
 find_package(doctest CONFIG REQUIRED)
+find_package(fmt CONFIG REQUIRED)
 find_package(nlohmann_json CONFIG REQUIRED)
+find_package(platform_folders CONFIG REQUIRED)
 find_package(
   Qt6
   COMPONENTS Core
