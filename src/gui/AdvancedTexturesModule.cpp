@@ -13,6 +13,8 @@
 #include <btu/common/algorithms.hpp>
 
 #include <QMessageBox>
+#include <algorithm>
+#include <bit>
 
 namespace cao {
 AdvancedTexturesModule::AdvancedTexturesModule(QWidget *parent)
@@ -47,7 +49,7 @@ AdvancedTexturesModule::AdvancedTexturesModule(QWidget *parent)
 
     const auto force_pow2 = [](QSpinBox *box) {
         connect(box, &QSpinBox::editingFinished, [box] {
-            const auto upper = btu::tex::util::upper_pow2(box->value());
+            const auto upper = std::bit_ceil(static_cast<unsigned int>(std::max(box->value(), 1)));
             box->setValue(static_cast<int>(upper));
         });
     };
@@ -97,7 +99,7 @@ void AdvancedTexturesModule::settings_to_ui(const Settings &settings)
                                                ui_->resizingBox->setChecked(/*checked=*/false);
                                                return true;
                                            },
-                                           [this](btu::tex::util::ResizeRatio ratio) {
+                                           [this](btu::tex::ResizeRatio ratio) {
                                                const bool success = select_data(*ui_->resizingMode,
                                                                                 TextureResizingMode::ByRatio);
 
@@ -157,7 +159,7 @@ void AdvancedTexturesModule::ui_to_settings(Settings &settings) const
         switch (ui_->resizingMode->currentData().value<TextureResizingMode>())
         {
             case TextureResizingMode::ByRatio:
-                pfs.tex.resize = btu::tex::util::ResizeRatio{
+                pfs.tex.resize = btu::tex::ResizeRatio{
                     .ratio = static_cast<uint8_t>(ui_->resizingWidth->value()),
                     .min   = ui_->resizingMinimumCheckBox->isChecked()
                                  ? btu::tex::Dimension{static_cast<size_t>(ui_->resizingMinimumWidth->value()),

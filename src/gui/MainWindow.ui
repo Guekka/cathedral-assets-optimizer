@@ -350,11 +350,6 @@
     <string>Donate</string>
    </property>
   </action>
-  <action name="actionSelect_GPU">
-   <property name="text">
-    <string>Select GPU</string>
-   </property>
-  </action>
   <action name="actionChange_level">
    <property name="text">
     <string>Change level</string>

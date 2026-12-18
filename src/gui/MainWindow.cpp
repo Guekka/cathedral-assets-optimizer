@@ -13,7 +13,6 @@
 #include "LevelSelector.hpp"
 #include "PatternsManagerWindow.hpp"
 #include "ProfilesManagerWindow.hpp"
-#include "SelectGPUWindow.hpp"
 #include "logger.hpp"
 #include "manager.hpp"
 #include "ui_MainWindow.h"
@@ -237,16 +236,6 @@ MainWindow::MainWindow(Settings settings, QWidget *parent)
         PatternsManagerWindow patterns_manager(settings_);
         patterns_manager.exec();
         settings_to_ui(settings_, *ui_, module_display_);
-    });
-
-    connect(ui_->actionSelect_GPU, &QAction::triggered, this, [this] {
-        auto window = SelectGPUWindow();
-        window.set_selected_index(settings_.current_profile().gpu_index);
-        window.exec();
-
-        const auto idx = window.get_selected_index();
-        if (window.result() == QDialog::Accepted && idx.has_value())
-            settings_.current_profile().gpu_index = idx.value();
     });
 
     connect(ui_->actionOpen_config_dir, &QAction::triggered, this, [this] {
