@@ -105,11 +105,10 @@ TEST_CASE("per-mod profile rejects an empty path")
 TEST_CASE("texture processing reports invalid DDS input")
 {
     auto settings = cao::Settings::make_base();
-    auto file = btu::modmanager::ModFile{
-        .relative_path = "textures/invalid.dds",
-        .content = btu::common::Lazy<tl::expected<std::vector<std::byte>, btu::common::Error>>{
-            [] { return std::vector<std::byte>{std::byte{0}}; }}
-    };
+    auto file     = btu::modmanager::ModFile{
+            .relative_path = "textures/invalid.dds",
+            .content       = btu::common::Lazy<tl::expected<std::vector<std::byte>, btu::common::Error>>{
+            [] { return std::vector<std::byte>{std::byte{0}}; }}};
 
     CHECK_FALSE(cao::process_file(std::move(file), settings));
 }
