@@ -5,13 +5,14 @@ vcpkg_from_github(
   REPO
   Guekka/bethutil
   REF
-  aed598d0d2902853779c35358fce6a9af0f9999c
+  413b9ba37b7030a252736a1ba84263ec8f6eed61
   SHA512
-  660c61250ef3780f935d3ce046c701c104ec22f2da11f4cf1d469fbcaefc8997dd22133202a3d8c1e0f2f6a08216e4ed9c4e100c1904f1b1b36b08f0637c4b11
+  b89ab8d2ec80ed2a954c2faf4d349df8a9ba81f2d39595e5b778128319a291da99e221a94b7cb3ec23ec60d031729536f510b01454c8cafcb891da7c90c9a69a
   HEAD_REF
   main)
 
-vcpkg_cmake_configure(SOURCE_PATH "${SOURCE_PATH}" OPTIONS -DBUILD_TESTING=OFF)
+vcpkg_cmake_configure(SOURCE_PATH "${SOURCE_PATH}" OPTIONS -DBUILD_TESTING=OFF
+                      -DCMAKE_INSTALL_LIBDIR=lib)
 vcpkg_cmake_install()
 vcpkg_copy_pdbs()
 vcpkg_cmake_config_fixup(CONFIG_PATH "lib/cmake/bethutil")

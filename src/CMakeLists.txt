@@ -60,9 +60,6 @@ set(SOURCES
     ${SOURCE_DIR}/gui/PatternsManagerWindow.cpp
     ${SOURCE_DIR}/gui/PatternsManagerWindow.hpp
     ${SOURCE_DIR}/gui/PatternsManagerWindow.ui
-    ${SOURCE_DIR}/gui/SelectGPUWindow.cpp
-    ${SOURCE_DIR}/gui/SelectGPUWindow.hpp
-    ${SOURCE_DIR}/gui/SelectGPUWindow.ui
     ${SOURCE_DIR}/gui/IWindowModule.hpp
     ${SOURCE_DIR}/gui/IWindowModule.cpp
     ${SOURCE_DIR}/gui/utils/utils.hpp)

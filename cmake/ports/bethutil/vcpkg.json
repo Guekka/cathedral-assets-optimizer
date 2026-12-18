@@ -1,6 +1,6 @@
 {
   "name": "bethutil",
-  "version-string": "1",
+  "version-string": "2",
   "dependencies": [
     {
       "name": "vcpkg-cmake",
@@ -10,9 +10,6 @@
       "name": "vcpkg-cmake-config",
       "host": true
     },
-    "bc7enc",
-    "crunch2",
-    "directxtex",
     "flux",
     "mpsc-channel",
     "nifly",

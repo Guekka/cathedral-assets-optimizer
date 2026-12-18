@@ -30,7 +30,8 @@ public:
 
     bool dry_run = false;
 
-    uint32_t gpu_index{0};
+    uint32_t gpu_index{
+        0}; // Retained for compatibility with existing profile files; the Rust backend is CPU-only.
 
     OptimizationMode optimization_mode = OptimizationMode::SingleMod;
     btu::Game target_game              = btu::Game::SSE;

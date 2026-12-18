@@ -12,6 +12,7 @@
 #include <QCoreApplication>
 #include <QMainWindow>
 #include <future>
+#include <thread>
 
 namespace Ui {
 class MainWindow;

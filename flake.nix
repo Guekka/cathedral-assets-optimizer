@@ -34,6 +34,8 @@
 
               llvmPackages_21.clang
               llvmPackages_21.openmp
+              cargo
+              rustc
               vcpkg
 
               # profiling
