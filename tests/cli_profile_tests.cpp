@@ -1,5 +1,6 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "cli_profile.hpp"
+#include "main_process.hpp"
 
 #include <doctest/doctest.h>
 
@@ -7,6 +8,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <utility>
 
 namespace {
 
@@ -98,4 +100,16 @@ TEST_CASE("per-mod profile rejects an empty path")
 {
     const cao::Profile source;
     CHECK_THROWS_AS(static_cast<void>(cao::cli::profile_for_mod_path(source, {})), std::runtime_error);
+}
+
+TEST_CASE("texture processing reports invalid DDS input")
+{
+    auto settings = cao::Settings::make_base();
+    auto file = btu::modmanager::ModFile{
+        .relative_path = "textures/invalid.dds",
+        .content = btu::common::Lazy<tl::expected<std::vector<std::byte>, btu::common::Error>>{
+            [] { return std::vector<std::byte>{std::byte{0}}; }}
+    };
+
+    CHECK_FALSE(cao::process_file(std::move(file), settings));
 }
