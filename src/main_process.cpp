@@ -13,7 +13,6 @@
 #include <btu/nif/mesh.hpp>
 #include <btu/nif/optimize.hpp>
 #include <btu/tex/optimize.hpp>
-#include <btu/tex/texture.hpp>
 #include <flux.hpp>
 #include <fmt/format.h>
 #include <plog/Log.h>
@@ -48,16 +47,6 @@ struct fmt::formatter<btu::Game> : fmt::formatter<std::string_view>
     }
 };
 
-template<>
-struct fmt::formatter<DXGI_FORMAT> : fmt::formatter<std::string_view>
-{
-    [[maybe_unused]] auto format(const DXGI_FORMAT &format, format_context &ctx) const
-    {
-        return fmt::formatter<std::string_view>::format(btu::common::as_ascii(btu::tex::to_string(format)),
-                                                        ctx);
-    }
-};
-
 namespace cao {
 auto guess_file_type(const std::filesystem::path &path) noexcept -> std::optional<FileType>
 {
@@ -78,11 +67,6 @@ auto guess_file_type(const std::filesystem::path &path) noexcept -> std::optiona
            && steps.headpart == btu::nif::HeadpartStatus::No && !steps.optimize;
 }
 
-[[nodiscard]] auto steps_are_empty(const btu::tex::OptimizationSteps &steps) noexcept -> bool
-{
-    return !steps.convert && !steps.mipmaps && !steps.add_transparent_alpha && !steps.resize;
-}
-
 [[nodiscard]] auto human_readable_step_string(const btu::nif::OptimizationSteps &steps) noexcept -> std::string
 {
     auto strs = std::vector<std::string>{};
@@ -95,22 +79,6 @@ auto guess_file_type(const std::filesystem::path &path) noexcept -> std::optiona
         strs.emplace_back("processing as headpart");
     if (steps.optimize)
         strs.emplace_back("optimizing");
-
-    return flux::from_crange(strs).flatten_with(std::string(", ")).to<std::string>();
-}
-
-[[nodiscard]] auto human_readable_step_string(const btu::tex::OptimizationSteps &steps) noexcept -> std::string
-{
-    auto strs = std::vector<std::string>{};
-
-    if (steps.convert)
-        strs.emplace_back(fmt::format("convert to {}", steps.best_format));
-    if (steps.mipmaps)
-        strs.emplace_back("generate mipmaps");
-    if (steps.add_transparent_alpha)
-        strs.emplace_back("add transparent alpha");
-    if (steps.resize)
-        strs.emplace_back(fmt::format("resize to {}x{}", steps.resize->w, steps.resize->h));
 
     return flux::from_crange(strs).flatten_with(std::string(", ")).to<std::string>();
 }
@@ -168,37 +136,36 @@ void log_file_no_work_required(const std::filesystem::path &path) noexcept
                                    const OptimizeType type) noexcept
     -> tl::expected<std::vector<std::byte>, btu::common::Error>
 {
-    static auto compression_device = btu::tex::CompressionDevice();
-
     if (type == OptimizeType::None)
         return tl::make_unexpected(btu::common::Error(k_error_no_work_required));
 
-    return file.content
-        ->and_then([&file](auto &&content) { return btu::tex::load(file.relative_path, content); })
-        .and_then([&](auto &&tex) -> tl::expected<btu::tex::Texture, btu::common::Error> {
-            auto steps = btu::tex::compute_optimization_steps(tex, settings);
+    const auto mode = type == OptimizeType::DryRun   ? btu::tex::ProcessMode::DryRun
+                      : type == OptimizeType::Forced ? btu::tex::ProcessMode::Forced
+                                                     : btu::tex::ProcessMode::Normal;
 
-            if (steps_are_empty(steps))
+    return file.content->and_then(
+        [&](auto &&content) -> tl::expected<std::vector<std::byte>, btu::common::Error> {
+            auto result = btu::tex::process_texture(file.relative_path, content, settings, mode);
+            if (!result)
+            {
+                PLOGE << fmt::format("Failed to process texture {}: {}",
+                                     file.relative_path.string(),
+                                     result.error());
+                return tl::make_unexpected(
+                    btu::common::Error(std::make_error_code(std::errc::invalid_argument)));
+            }
+
+            if (result->status == btu::tex::ProcessStatus::NoWork)
             {
                 log_file_no_work_required(file.relative_path);
                 return tl::make_unexpected(btu::common::Error(k_error_no_work_required));
             }
 
-            if (type == OptimizeType::Forced)
-                steps.convert = true;
-
-            log_file_processing(file.relative_path, human_readable_step_string(steps));
-
-            if (type == OptimizeType::DryRun)
+            log_file_processing(file.relative_path, result->steps);
+            if (result->status == btu::tex::ProcessStatus::DryRun)
                 return tl::make_unexpected(btu::common::Error(k_error_no_work_required));
 
-            return btu::tex::optimize(BTU_FWD(tex), steps, compression_device);
-        })
-        .and_then([type](auto &&tex) -> tl::expected<std::vector<std::byte>, btu::common::Error> {
-            if (type == OptimizeType::DryRun)
-                return tl::make_unexpected(btu::common::Error(k_error_no_work_required));
-
-            return btu::tex::save(BTU_FWD(tex));
+            return std::move(result->data);
         });
 }
 
