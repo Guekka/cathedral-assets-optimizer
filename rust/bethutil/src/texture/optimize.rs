@@ -458,7 +458,7 @@ mod tests {
     }
 
     #[test]
-    fn texture_name_suffixes_match_the_cpp_rules() {
+    fn texture_name_suffixes_match_legacy_rules() {
         assert_eq!(
             guess_texture_type(Path::new("some_name_n.dds")),
             Some(TextureType::Normal)

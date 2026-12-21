@@ -1,42 +1,29 @@
-# Patterns
+# Per-file patterns
 
-Patterns are available in Advanced mode. They let a profile apply different per-file settings to
-different relative paths within a mod.
+Profiles can assign different packing and optimization settings to files by relative path. Patterns
+are stored in the ordered `per_file_settings_` array; CAO uses the first match. The profile's
+`base_per_file_settings_` is the fallback when no array entry matches.
 
-## Match files
+Each entry contains a `pattern` object:
 
-Patterns can be glob patterns or regular expressions. For example, if a mod contains:
-
-```text
-main.dds
-landscape.dds
-normalMap.dds
+```json
+{"pattern": "textures/*.dds", "type": 0}
 ```
 
-the glob pattern `*.dds` matches all three files. A pattern is matched against the file's normalized
-relative path, not just its name. Regular expressions are case-insensitive and must match the complete
-relative path. Regex patterns are shown in bold in the Patterns Manager.
+- `type: 0` treats the string as a glob. `*` matches any number of characters, `?` matches one
+  character, and bracket classes such as `[ab]` are supported.
+- `type: 1` treats the string as a regular expression. Expressions are case-insensitive and match the
+  complete normalized relative path.
 
-## Add and edit patterns
+For example, to apply a texture setting before the fallback, put its entry first:
 
-Use **Manage** beside the pattern selector in the main window:
+```json
+"per_file_settings_": [
+  {"pattern": {"pattern": "textures/landscape/*.dds", "type": 0}, "pack": true},
+  {"pattern": {"pattern": "*", "type": 0}, "pack": true}
+]
+```
 
-1. Choose **New**, enter the pattern text, and choose **Glob** or **Regex**.
-2. Choose an existing pattern as the starting settings for the new one.
-3. Double-click an item in the list to edit its pattern text. The pattern type cannot be changed after
-   creation.
-4. Drag items to change their order, or select an item and choose **Remove** to delete it.
-
-The default `*` pattern is the fallback settings for files that do not match another pattern. It can be
-selected in the main window, but is not listed for removal in the Patterns Manager.
-
-## Priority and settings
-
-CAO checks patterns in the order shown in the manager, from top to bottom, and uses the first match.
-There is no merging of settings from multiple matching patterns. Put specific patterns above broad
-patterns so they take priority. For example, place `*.dds` above `*` to give DDS files their own
-settings while `*` provides a fallback for other files.
-
-The modules display and edit the settings for the currently selected pattern. A new pattern begins
-with a copy of the chosen base pattern's settings; after creation, changes to one pattern do not
-automatically change the others.
+The snippet only illustrates pattern ordering; each entry must also contain the texture, NIF, HKX,
+and packing fields required by the CAO profile format. Patterns do not merge settings. A matching
+entry supplies that file's full set of per-file settings.

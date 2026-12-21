@@ -1,9 +1,7 @@
 use std::{
-    env,
-    ffi::OsString,
-    fs,
+    env, fs,
     path::{Path, PathBuf},
-    process::{Command, Output},
+    process::Command,
     sync::atomic::{AtomicUsize, Ordering},
 };
 
@@ -11,7 +9,6 @@ use bethutil::{
     Format, Texture, TextureInfo,
     bsa::{Archive, ArchiveType, ArchiveVersion},
 };
-use cao_core::run_cli_with_arguments;
 use serde_json::{Value, json};
 
 struct TempRoot(PathBuf);
@@ -36,46 +33,6 @@ impl TempRoot {
 impl Drop for TempRoot {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-struct EnvGuard {
-    previous: Vec<(&'static str, Option<OsString>)>,
-}
-
-impl EnvGuard {
-    fn set_home_and_xdg(root: &Path) -> Self {
-        let values = [
-            ("HOME", root.join("home")),
-            ("XDG_CONFIG_HOME", root.join("config")),
-            ("XDG_STATE_HOME", root.join("state")),
-        ];
-        for (_, value) in &values {
-            fs::create_dir_all(&value).expect("create isolated user directory");
-        }
-
-        let previous = values
-            .into_iter()
-            .map(|(key, value)| {
-                let old = env::var_os(key);
-                // This integration executable contains one test, so no other test thread
-                // observes the process-scoped environment change.
-                unsafe { env::set_var(key, value) };
-                (key, old)
-            })
-            .collect();
-        Self { previous }
-    }
-}
-
-impl Drop for EnvGuard {
-    fn drop(&mut self) {
-        for (key, value) in self.previous.drain(..) {
-            match value {
-                Some(value) => unsafe { env::set_var(key, value) },
-                None => unsafe { env::remove_var(key) },
-            }
-        }
     }
 }
 
@@ -219,33 +176,13 @@ struct RunResult {
 }
 
 fn run_rust(arguments: &[String], root: &Path) -> RunResult {
-    let log_path = root
-        .join("state/cathedral_assets_optimizer")
-        .join("cao.log");
-    let start = fs::metadata(&log_path).map_or(0, |metadata| metadata.len() as usize);
-    let result = run_cli_with_arguments(arguments);
-    let mut transcript = fs::read(&log_path).ok().map_or_else(String::new, |bytes| {
-        String::from_utf8_lossy(&bytes[start.min(bytes.len())..]).into_owned()
-    });
-    let status = match result {
-        Ok(()) => 0,
-        Err(error) => {
-            transcript.push_str(&error);
-            transcript.push('\n');
-            1
-        }
-    };
-    RunResult { status, transcript }
-}
-
-fn run_cpp(binary: &Path, arguments: &[String], root: &Path) -> RunResult {
-    let output: Output = Command::new(binary)
+    let output = Command::new(env!("CARGO_BIN_EXE_Cathedral_Assets_Optimizer"))
         .args(arguments.iter().skip(1))
         .env("HOME", root.join("home"))
         .env("XDG_CONFIG_HOME", root.join("config"))
         .env("XDG_STATE_HOME", root.join("state"))
         .output()
-        .expect("run legacy C++ CAO CLI");
+        .expect("run CAO CLI binary");
     RunResult {
         status: output.status.code().unwrap_or(-1),
         transcript: format!(
@@ -332,8 +269,6 @@ fn cli_end_to_end_profiles_texture_runs_and_multi_mod_paths() {
     write_texture_fixture(&source_texture);
 
     let rust_workspace = make_workspace(TempRoot(root.path().join("rust")), &source_texture);
-    let _rust_env = EnvGuard::set_home_and_xdg(rust_workspace.root.path());
-
     let json_profile = rust_workspace.json_profile.to_string_lossy().into_owned();
     let json_run = run_rust(
         &[
@@ -381,66 +316,10 @@ fn cli_end_to_end_profiles_texture_runs_and_multi_mod_paths() {
             .contains("Profile name is required when using --cli")
     );
 
-    if let Some(cpp_binary) = env::var_os("CAO_CPP_BASELINE_BIN") {
-        // Transitional differential leg: unset CAO_CPP_BASELINE_BIN after the C++ backend is retired;
-        // the Rust scenarios above remain as the permanent E2E suite.
-        let cpp_workspace = make_workspace(TempRoot(root.path().join("cpp")), &source_texture);
-        let cpp_profile = cpp_workspace.json_profile.to_string_lossy().into_owned();
-
-        let cpp_json = run_cpp(
-            Path::new(&cpp_binary),
-            &[
-                "cao".into(),
-                "--cli".into(),
-                "--json".into(),
-                cpp_profile.clone(),
-            ],
-            cpp_workspace.root.path(),
-        );
-        assert_eq!(cpp_json.status, 0, "{}", cpp_json.transcript);
-        let cpp_json_output =
-            assert_processed_texture(&cpp_workspace.json_input, &cpp_json.transcript);
-        assert_eq!(cpp_json_output, json_output);
-
-        let cpp_named = run_cpp(
-            Path::new(&cpp_binary),
-            &["cao".into(), "--cli".into(), "SSE".into()],
-            cpp_workspace.root.path(),
-        );
-        assert_eq!(cpp_named.status, 0, "{}", cpp_named.transcript);
-        let cpp_named_output =
-            assert_processed_texture(&cpp_workspace.named_input, &cpp_named.transcript);
-        assert_eq!(cpp_named_output, named_output);
-
-        let cpp_multi = run_cpp(
-            Path::new(&cpp_binary),
-            &[
-                "cao".into(),
-                "--cli".into(),
-                "--json".into(),
-                cpp_profile,
-                cpp_workspace.mod_paths[0].to_string_lossy().into_owned(),
-                cpp_workspace.mod_paths[1].to_string_lossy().into_owned(),
-            ],
-            cpp_workspace.root.path(),
-        );
-        assert_eq!(cpp_multi.status, 0, "{}", cpp_multi.transcript);
-        assert_eq!(cpp_multi.transcript.matches("Processing mod:").count(), 2);
-
-        run_bsa_roundtrip(&cpp_workspace, |arguments| {
-            run_cpp(Path::new(&cpp_binary), arguments, cpp_workspace.root.path())
-        });
-
-        let cpp_missing = run_cpp(
-            Path::new(&cpp_binary),
-            &["cao".into(), "--cli".into()],
-            cpp_workspace.root.path(),
-        );
-        assert_eq!(cpp_missing.status, missing_profile.status);
-        assert!(
-            cpp_missing
-                .transcript
-                .contains("Profile name is required when using --cli")
-        );
-    }
+    let without_cli_flag = run_rust(
+        &["cao".into(), "--json".into(), json_profile],
+        rust_workspace.root.path(),
+    );
+    assert_eq!(without_cli_flag.status, 1);
+    assert!(without_cli_flag.transcript.contains("Pass --cli"));
 }

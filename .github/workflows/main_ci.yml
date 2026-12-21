@@ -2,80 +2,64 @@ name: Main CI
 
 on:
   pull_request:
-    branches: [ main,dev ]
+    branches: [main, dev]
     paths:
-      - '**/*.cpp'
-      - '**/*.hpp'
-      - '**/CMakeLists.txt'
-      - '**/CMakePresets.json'
-      - '**/cmake/**'
-      - '**/vcpkg.json'
-      - 'flake.lock'
-      - 'flake.nix'
-      - '.github/workflows/main_ci.yml'
-      - 'codecov.yml'
-
+      - "**/*.rs"
+      - "**/Cargo.toml"
+      - "**/Cargo.lock"
+      - "**/*.7z"
+      - "**/CMakeLists.txt"
+      - "**/CMakePresets.json"
+      - "flake.lock"
+      - "flake.nix"
+      - ".github/workflows/main_ci.yml"
   push:
-    branches: [ main,dev ]
+    branches: [main, dev]
     paths:
-      - '**/*.cpp'
-      - '**/*.hpp'
-      - '**/CMakeLists.txt'
-      - '**/CMakePresets.json'
-      - '**/cmake/**'
-      - '**/vcpkg.json'
-      - 'flake.lock'
-      - 'flake.nix'
-      - '.github/workflows/main_ci.yml'
-      - 'codecov.yml'
-    tags-ignore:
-      - '*'
-
+      - "**/*.rs"
+      - "**/Cargo.toml"
+      - "**/Cargo.lock"
+      - "**/*.7z"
+      - "**/CMakeLists.txt"
+      - "**/CMakePresets.json"
+      - "flake.lock"
+      - "flake.nix"
+      - ".github/workflows/main_ci.yml"
+    tags-ignore: ["*"]
   workflow_dispatch:
-
-env:
-  BUILD_TYPE: Release
 
 jobs:
   linux:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-        with:
-          path: cao
 
       - uses: cachix/install-nix-action@v32.1.0
         with:
           github_access_token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Configure & Build
-        working-directory: ${{ github.workspace }}/cao
-        shell: 'nix develop -c bash -e {0}'
-        run: |
-          cmake --preset ninja-linux-prebuilt-qt -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }}
-          cmake --build build/ninja-linux-prebuilt-qt
+      - name: Check formatting
+        shell: "nix develop -c bash -e {0}"
+        run: cargo fmt --all -- --check
 
-      - name: Test
-        id: test
-        working-directory: ${{ github.workspace }}/cao
-        shell: 'nix develop -c bash -e {0}'
-        run: |
-          ctest --test-dir build/ninja-linux-prebuilt-qt --output-on-failure
-          echo "gcov_executable=$(command -v gcov)" >> "$GITHUB_OUTPUT"
+      - name: Lint
+        shell: "nix develop -c bash -e {0}"
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
-      - name: Upload coverage to Codecov
-        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-        uses: codecov/codecov-action@v5
+      - name: Configure Rust fixture tests
+        shell: "nix develop -c bash -e {0}"
+        run: cmake --preset rust-tests
+
+      - name: Test workspace
+        shell: "nix develop -c bash -e {0}"
+        run: ctest --preset rust-tests
+
+      - name: Build CLI
+        shell: "nix develop -c bash -e {0}"
+        run: cargo build --locked --release --bin Cathedral_Assets_Optimizer
+
+      - uses: actions/upload-artifact@v4
         with:
-          token: ${{ secrets.CODECOV_TOKEN }}
-          flags: linux
-          fail_ci_if_error: true
-          gcov_executable: ${{ steps.test.outputs.gcov_executable }}
-          working-directory: ${{ github.workspace }}/cao
-
-      - name: Archive production artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: build-linux-x64
-          path: |
-            ${{ github.workspace }}/cao/build/ninja-linux-prebuilt-qt/src/Cathedral_Assets_Optimizer
+          name: cao-cli-linux-x64
+          path: target/release/Cathedral_Assets_Optimizer
+          if-no-files-found: error

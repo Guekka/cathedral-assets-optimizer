@@ -545,12 +545,6 @@ impl Settings {
             optimize: false,
         }
     }
-
-    /// Compatibility spelling for callers ported from the C++ `Settings::get` API.
-    #[must_use]
-    pub fn get(target_game: Game) -> Self {
-        Self::for_game(target_game)
-    }
 }
 
 /// Selects Bethutil's legacy NIF operations for a loaded mesh and relative path.

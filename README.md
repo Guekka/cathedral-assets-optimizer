@@ -1,114 +1,81 @@
 # Cathedral Assets Optimizer
 
-Cathedral Assets Optimizer is a tool aiming to automate asset conversion and optimization for several Bethesda games, such as Skyrim and Skyrim Special Edition.
+Cathedral Assets Optimizer (CAO) optimizes and converts Bethesda game assets. The full Qt interface
+has been removed. The Rust executable keeps the existing CLI and includes a temporary native
+confirmation dialog that runs the current folder with the built-in default FNV profile.
+The former icon, stylesheets, translations, and Qt Designer forms remain as unused assets; the
+temporary dialog does not load them.
 
-**This page is for the in-development, experimental version of the tool. Documentation is likely outdated.**
+## Build
 
-# Build instructions
+Install Rust 1.88 or later and the native build tools required by the Rust dependencies, then run:
 
-For a Windows Ninja build with a preinstalled Qt MSVC 2022 SDK, open a Visual Studio 2022 Developer PowerShell and set `QT_ROOT_DIR` to the SDK root. Set `VCPKG_ROOT` to the repository's vcpkg checkout, then run:
-
-```powershell
-$env:QT_ROOT_DIR = 'C:\Qt\6.8.3\msvc2022_64'
-$env:VCPKG_ROOT = "$PWD\vcpkg"
-cmake --preset ninja-windows-prebuilt-qt
-cmake --build build/ninja-windows-prebuilt-qt
+```sh
+cargo build --locked --release --bin Cathedral_Assets_Optimizer
 ```
 
-The regular `ninja-windows` and `ninja-linux` presets remain vcpkg-based; use a `*-prebuilt-qt` preset when Qt comes from an SDK or Nix.
-
-For a Linux build using the Qt packages provided by the Nix dev shell:
+The executable is written to `target/release/` (`.exe` on Windows). The Nix development shell provides
+the Rust toolchain and native build prerequisites:
 
 ```sh
 nix develop
-cmake --preset ninja-linux-prebuilt-qt
-cmake --build build/ninja-linux-prebuilt-qt
+cargo build --locked --release --bin Cathedral_Assets_Optimizer
 ```
 
-All prebuilt-Qt presets use the checked-in `cmake/prebuilt-qt-ports` overlay. Its vcpkg version is a shim marker; the actual Qt version comes from the SDK or Nix package.
+## Test
 
-## Rust workspace
-
-The repository root is a Cargo workspace with two crates:
-
-- `rust/cao_core`: CAO's non-GUI manager and processing pipeline.
-- `rust/bethutil`: Bethutil's shared Rust backend and game/archive policies.
-
-The CAO Rust manager depends on Bethutil as a workspace path dependency. Rust owns CLI argument
-parsing and run orchestration, profile parsing and built-in defaults, the settings store and
-profile/per-file collection mutations, file persistence and platform paths, per-file rule matching,
-Rust log-file rotation and record formatting, and the archive, plugin, mod-manager, animation, NIF,
-and texture backends. C++ retains Qt startup, GUI callbacks, a Qt-facing settings projection, and
-widgets; its logger bridge only forwards records and initialization to Rust. It forwards arguments to Rust
-without interpreting CLI options. Each projection owns an independent opaque Rust `SettingsStore`
-handle, and profile/per-file edits,
-selection, snapshots, and persistence go through store commands rather than replacing Rust state
-from C++ before every operation. The adapter uses `cao_core_settings_store` for mutable state,
-`cao_core_profile_json` for one-shot profile helpers, and `cao_core_cli_prepare`/`cao_core_cli_run`
-for CLI dispatch. Bethutil's C++ surface
-is limited to GUI configuration types and the `common/string.cpp` UTF-8 shim; its backend adapters
-and C ABI have been removed. The GUI manager invokes `cao_core_run_manager`.
-
-After configuring CMake (which extracts Bethutil's archived fixtures under `build/bethutil/tests`),
-run the workspace Rust tests from the repository root with:
+The fixture-backed test suite uses CMake/CTest to extract Bethutil's archived fixtures before running
+the Rust workspace tests:
 
 ```sh
-BETHUTIL_BSA_TEST_DATA_DIR=build/bethutil/tests \
-BETHUTIL_TEX_TEST_DATA_DIR=build/bethutil/tests \
-CARGO_TARGET_DIR=build/rust-target \
-cargo test --workspace --locked
+cmake --preset rust-tests
+ctest --preset rust-tests
 ```
 
-See [the wiki](https://gitlab.com/G_ka/sse-assets-optimiser/wikis/Build-instructions).
+Rust formatting and lint checks:
 
-For detailed Windows and Linux/Nix build instructions, see [building CAO from source](docs/build.md).
+```sh
+cargo fmt --all -- --check
+cargo clippy --locked --workspace --all-targets -- -D warnings
+```
 
-# CI distributions
+## Run CAO
 
-GitHub Actions uploads an executable-only artifact for successful builds. A manual workflow run with `package_only` enabled packages and reports the Windows bundle without publishing it. Pushing a `v*` tag creates a GitHub Release with a Windows bundle containing the Qt runtime DLLs and plugins, uploads that bundle as a new version of the CAO7 optional file on Nexus Mods, and attaches an optional Wine/Proton `icuuc.dll` forwarder zip. Configure the repository secret `NEXUSMODS_API_KEY` before tagging a release. For Wine or Proton, extract the forwarder's `icuuc.dll` beside the executable; do not use it for native Windows.
+Launching without arguments opens a small confirmation dialog. Accepting runs the current working
+directory with the built-in default FNV profile. The dialog does not edit profiles or choose another
+folder. Use `--cli` on headless systems.
 
-# Features and use instructions
+Use the command line for saved profiles, JSON profiles, and explicit mod paths.
 
-See [the NexusMods page](https://www.nexusmods.com/skyrimspecialedition/mods/23316).
-
-# User guide
-
-For a guide to choosing a mode, processing mods, profiles, patterns, and BSA options, see the
-[CAO user guide](docs/user-guide.md).
-
-Additional guides:
-
-- [Patterns](docs/patterns.md)
-- [Porting a mod from Skyrim LE to SSE](docs/porting-skyrim-le-to-sse.md)
-
-# Command-line usage
-
-Run CAO with `--cli`, a configured profile name, and optionally one or more mod directory paths. When paths are
-provided, CAO processes each path as a single mod instead of using the profile's saved input path:
+Keep the `--cli` flag for compatibility with existing invocations. Select a saved profile by name and
+optionally pass one or more mod directories:
 
 ```sh
 Cathedral_Assets_Optimizer --cli SSE "/path/to/Mod A" "/path/to/Mod B"
 ```
 
-To load a profile from a JSON file instead of the saved settings:
+When mod directories are supplied, CAO processes each as a single mod. Without them, it uses the
+profile's saved input path and optimization mode.
+
+Load a profile from a JSON file instead of the saved settings:
 
 ```sh
-Cathedral_Assets_Optimizer --cli --json "/path/to/profile.json" "/path/to/Mod A"
+Cathedral_Assets_Optimizer --cli --json "/path/to/profile.json" "/path/to/Mod"
 ```
 
-If no mod paths are provided, CAO uses the selected profile's input path and optimization mode.
+Saved profiles are read from `settings.json` under the platform's CAO configuration directory. The
+profile JSON format retains CAO's existing per-file patterns, texture/NIF/HKX options, and BSA
+settings. See the [user guide](docs/user-guide.md), [patterns guide](docs/patterns.md), and
+[Skyrim LE to SSE guide](docs/porting-skyrim-le-to-sse.md).
 
-# Credits
+HKX conversion requires the appropriate Havok converter files in a `data` directory under the
+process's current working directory, matching CAO's existing converter lookup behavior.
 
-A lot of people helped me throughout the development of this tool, and I would like to thank them all.
-If you feel like you should be in this list, please let me know, as I'm writing this list way after the fact.
+## Credits
 
-Some tools listed here might be no longer used in the project, but I still want to thank their authors for their work.
-
-- [Zilav](https://github.com/zilav), for his assistance and [BSArch](https://github.com/TES5Edit/TES5Edit/tree/dev/Tools/BSArchive)
-- [Ousnius](https://github.com/ousnius), for his assistance and [nifly](https://github.com/ousnius/nifly)
-- Microsoft, for [DirectXTex](https://github.com/Microsoft/DirectXTex) (and making it Linux-compatible!)
+- [Zilav](https://github.com/zilav), for assistance and [BSArch](https://github.com/TES5Edit/TES5Edit/tree/dev/Tools/BSArchive)
+- [Ousnius](https://github.com/ousnius), for assistance and [nifly](https://github.com/ousnius/nifly)
+- Microsoft, for [DirectXTex](https://github.com/Microsoft/DirectXTex)
 - [Figment](figment), for [hkxcmd](https://github.com/figment/hkxcmd)
-- [Deorder](https://github.com/deorder/), for his assistance and [Libbsarch](https://github.com/deorder/libbsarch)
-- [Francesc M.](francescmm), for [QLogger](https://github.com/francescmm/QLogger)
-- [Feles Noctis](https://ko-fi.com/felesnoctis), [Hishy](https://www.nexusmods.com/skyrimspecialedition/users/3259968), [Alsa](https://github.com/alsa64), [Aerisarn](https://github.com/aerisarn), and many others, for tests and advice
+- [Deorder](https://github.com/deorder/), for assistance and [Libbsarch](https://github.com/deorder/libbsarch)
+- [Feles Noctis](https://ko-fi.com/felesnoctis), [Hishy](https://www.nexusmods.com/skyrimspecialedition/users/3259968), [Alsa](https://github.com/alsa64), [Aerisarn](https://github.com/aerisarn), and many others, for testing and advice

@@ -262,7 +262,7 @@ fn pack_and_unpack_fixture_archives_preserve_paths_and_payloads() {
 }
 
 #[test]
-fn nif_disk_fixture_conversions_match_cpp_outputs_and_memory_roundtrips() {
+fn nif_disk_fixture_conversions_match_reference_outputs_and_memory_roundtrips() {
     let root = fixture_root();
     let input_dir = root.join("nif_convert/in");
     let expected_dir = root.join("nif_convert/expected");

@@ -37,7 +37,7 @@ acquire_test("crunch_compress_dxt5")
 find_program(CARGO_EXECUTABLE cargo REQUIRED)
 add_test(
   NAME bethutil_rust_tests
-  COMMAND "${CARGO_EXECUTABLE}" test --locked --offline --manifest-path
+  COMMAND "${CARGO_EXECUTABLE}" test --locked --manifest-path
           "${BETHUTIL_RUST_DIR}/Cargo.toml")
 set_tests_properties(
   bethutil_rust_tests

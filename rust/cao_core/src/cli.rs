@@ -1,70 +1,49 @@
 use std::{fmt, path::PathBuf};
 
-use crate::{RuntimeProfile, UiCallbacks, manager, profile};
+use crate::{RuntimeProfile, manager, profile};
 
+#[derive(Debug)]
 enum ProfileSource {
     Name(String),
     JsonFile(PathBuf),
 }
 
+#[derive(Debug)]
 pub(super) struct CliCommand {
     profile: ProfileSource,
     mod_paths: Vec<PathBuf>,
 }
 
-pub(super) enum CliLaunch {
-    Gui,
-    Run(CliCommand),
-}
-
-pub(super) enum CliLaunchMode {
-    Gui,
-    Cli,
-    Error,
-}
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum CliError {
+    CliRequired,
     UnknownOption(String),
     MissingProfileName,
     MissingJsonPath,
-    InvalidArguments(String),
     Profile(String),
     EmptyModPath,
-    NotCliLaunch,
-    Internal(String),
 }
 
 impl fmt::Display for CliError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::CliRequired => {
+                formatter.write_str("Pass --cli to run CAO from the command line.")
+            }
             Self::UnknownOption(option) => write!(formatter, "Unknown option '{option}'."),
             Self::MissingProfileName => {
-                write!(formatter, "Profile name is required when using --cli")
+                formatter.write_str("Profile name is required when using --cli")
             }
             Self::MissingJsonPath => {
-                write!(formatter, "Profile JSON path is required when using --json")
+                formatter.write_str("Profile JSON path is required when using --json")
             }
-            Self::InvalidArguments(error) | Self::Profile(error) | Self::Internal(error) => {
-                formatter.write_str(error)
-            }
-            Self::EmptyModPath => write!(formatter, "Mod paths cannot be empty"),
-            Self::NotCliLaunch => write!(formatter, "CLI run requested for a GUI launch"),
+            Self::Profile(error) => formatter.write_str(error),
+            Self::EmptyModPath => formatter.write_str("Mod paths cannot be empty"),
         }
     }
 }
 
-pub(super) type CliPlan = Result<CliLaunch, CliError>;
-
-pub(super) fn launch_mode(plan: &CliPlan) -> CliLaunchMode {
-    match plan {
-        Ok(CliLaunch::Gui) => CliLaunchMode::Gui,
-        Ok(CliLaunch::Run(_)) => CliLaunchMode::Cli,
-        Err(_) => CliLaunchMode::Error,
-    }
-}
-
-pub(super) fn parse_arguments(arguments: &[String]) -> CliPlan {
+pub(super) fn parse_arguments(arguments: &[String]) -> Result<CliCommand, CliError> {
     let mut cli = false;
     let mut json = false;
     let mut options = true;
@@ -85,7 +64,7 @@ pub(super) fn parse_arguments(arguments: &[String]) -> CliPlan {
     }
 
     if !cli {
-        return Ok(CliLaunch::Gui);
+        return Err(CliError::CliRequired);
     }
 
     let profile_argument = positional.first().ok_or(if json {
@@ -107,91 +86,67 @@ pub(super) fn parse_arguments(arguments: &[String]) -> CliPlan {
         ProfileSource::Name(profile_argument.clone())
     };
     let mod_paths = positional.into_iter().skip(1).map(PathBuf::from).collect();
-    Ok(CliLaunch::Run(CliCommand { profile, mod_paths }))
+    Ok(CliCommand { profile, mod_paths })
 }
 
-pub(super) fn run(plan: &CliPlan, callbacks: &UiCallbacks) -> Result<(), CliError> {
-    let command = match plan {
-        Ok(CliLaunch::Run(command)) => command,
-        Ok(CliLaunch::Gui) => return Err(CliError::NotCliLaunch),
-        Err(error) => return Err(error.clone()),
-    };
-
+pub(super) fn run(command: &CliCommand) -> Result<(), CliError> {
     let (input_path, profile) = match &command.profile {
-        ProfileSource::Name(name) => {
-            profile::runtime_profile_for_name(name).map_err(CliError::Profile)?
-        }
-        ProfileSource::JsonFile(path) => {
-            profile::runtime_profile_from_file(path).map_err(CliError::Profile)?
-        }
-    };
+        ProfileSource::Name(name) => profile::runtime_profile_for_name(name),
+        ProfileSource::JsonFile(path) => profile::runtime_profile_from_file(path),
+    }
+    .map_err(CliError::Profile)?;
 
     if command.mod_paths.is_empty() {
-        run_one(input_path, profile, callbacks);
+        run_one(input_path, profile);
         return Ok(());
     }
 
-    run_for_mod_paths(&command.mod_paths, profile, callbacks)
+    run_for_mod_paths(&command.mod_paths, profile)
 }
 
-fn run_one(input_path: PathBuf, profile: RuntimeProfile, callbacks: &UiCallbacks) {
-    if let Err(error) = manager::run(input_path, profile, callbacks) {
-        manager::report_error(callbacks, &error);
+fn run_one(input_path: PathBuf, profile: RuntimeProfile) {
+    if let Err(error) = manager::run(input_path, profile) {
+        manager::report_error(&error);
     }
 }
 
-fn run_for_mod_paths(
-    mod_paths: &[PathBuf],
-    profile: RuntimeProfile,
-    callbacks: &UiCallbacks,
-) -> Result<(), CliError> {
+fn run_for_mod_paths(mod_paths: &[PathBuf], profile: RuntimeProfile) -> Result<(), CliError> {
     for mod_path in mod_paths {
         if mod_path.as_os_str().is_empty() {
             return Err(CliError::EmptyModPath);
         }
         let mut single_mod_profile = profile.clone();
         single_mod_profile.optimization_mode = 0;
-        run_one(mod_path.clone(), single_mod_profile, callbacks);
+        run_one(mod_path.clone(), single_mod_profile);
     }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        ffi::c_void,
-        fs,
-        path::PathBuf,
-        sync::atomic::{AtomicUsize, Ordering},
-    };
+    use std::path::PathBuf;
 
-    use super::{CliError, CliLaunch, ProfileSource, parse_arguments, run_for_mod_paths};
-    use crate::{UiCallbacks, profile};
+    use super::{CliError, ProfileSource, parse_arguments};
 
     #[test]
-    fn cli_parser_preserves_gui_and_configured_profile_modes() {
-        let gui = parse_arguments(&["cao".to_owned(), "SSE".to_owned(), "--json".to_owned()]);
-        assert!(matches!(gui, Ok(CliLaunch::Gui)));
-
-        let configured = parse_arguments(&[
+    fn parser_reads_configured_profile_and_multiple_mod_paths() {
+        let parsed = parse_arguments(&[
             "cao".to_owned(),
             "--cli".to_owned(),
             "SSE".to_owned(),
             "mods".to_owned(),
             "second mod".to_owned(),
-        ]);
-        let Ok(CliLaunch::Run(command)) = configured else {
-            panic!("expected a CLI plan");
-        };
-        assert!(matches!(command.profile, ProfileSource::Name(ref name) if name == "SSE"));
+        ])
+        .expect("parse CLI arguments");
+        assert!(matches!(parsed.profile, ProfileSource::Name(ref name) if name == "SSE"));
         assert_eq!(
-            command.mod_paths,
+            parsed.mod_paths,
             [PathBuf::from("mods"), PathBuf::from("second mod")]
         );
     }
 
     #[test]
-    fn cli_parser_preserves_json_profile_mode_and_option_terminator() {
+    fn parser_reads_json_profile_and_honors_option_terminator() {
         let parsed = parse_arguments(&[
             "cao".to_owned(),
             "--cli".to_owned(),
@@ -199,67 +154,32 @@ mod tests {
             "profile.json".to_owned(),
             "--".to_owned(),
             "-mod-directory".to_owned(),
-        ]);
-        let Ok(CliLaunch::Run(command)) = parsed else {
-            panic!("expected a CLI plan");
-        };
+        ])
+        .expect("parse JSON CLI arguments");
         assert!(
-            matches!(command.profile, ProfileSource::JsonFile(ref path) if path == "profile.json")
+            matches!(parsed.profile, ProfileSource::JsonFile(ref path) if path == "profile.json")
         );
-        assert_eq!(command.mod_paths, [PathBuf::from("-mod-directory")]);
+        assert_eq!(parsed.mod_paths, [PathBuf::from("-mod-directory")]);
     }
 
     #[test]
-    fn cli_parser_reports_missing_profile_and_unknown_option_errors() {
-        assert!(matches!(
-            parse_arguments(&["cao".to_owned(), "--cli".to_owned()]),
-            Err(CliError::MissingProfileName)
-        ));
-        assert!(matches!(
-            parse_arguments(&["cao".to_owned(), "--cli".to_owned(), "--json".to_owned()]),
-            Err(CliError::MissingJsonPath)
-        ));
+    fn parser_requires_cli_mode_and_reports_invalid_arguments() {
+        assert_eq!(
+            parse_arguments(&["cao".to_owned()]).unwrap_err(),
+            CliError::CliRequired
+        );
+        assert_eq!(
+            parse_arguments(&["cao".to_owned(), "--cli".to_owned()]).unwrap_err(),
+            CliError::MissingProfileName
+        );
+        assert_eq!(
+            parse_arguments(&["cao".to_owned(), "--cli".to_owned(), "--json".to_owned()])
+                .unwrap_err(),
+            CliError::MissingJsonPath
+        );
         assert!(matches!(
             parse_arguments(&["cao".to_owned(), "--unknown".to_owned()]),
             Err(CliError::UnknownOption(option)) if option == "--unknown"
         ));
-    }
-
-    unsafe extern "C" fn count_files(context: *mut c_void, count: usize) {
-        let total = unsafe { &*context.cast::<AtomicUsize>() };
-        total.fetch_add(count, Ordering::Relaxed);
-    }
-
-    #[test]
-    fn supplied_mod_paths_run_independently_as_single_mods() {
-        let unique = format!(
-            "cao-cli-multi-mod-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        );
-        let root = std::env::temp_dir().join(unique);
-        let first = root.join("first");
-        let second = root.join("second");
-        fs::create_dir_all(&first).unwrap();
-        fs::create_dir_all(&second).unwrap();
-        fs::write(first.join("one.txt"), b"one").unwrap();
-        fs::write(second.join("two.txt"), b"two").unwrap();
-
-        let profile_json = profile::profile_json(0, 4, &[]).unwrap();
-        let profile = profile::runtime_profile_from_json(profile_json.as_bytes()).unwrap();
-        let counted = AtomicUsize::new(0);
-        let callbacks = UiCallbacks {
-            context: (&counted as *const AtomicUsize).cast_mut().cast(),
-            stop_requested: None,
-            files_counted: Some(count_files),
-            file_processed: None,
-        };
-
-        run_for_mod_paths(&[first, second], profile, &callbacks).unwrap();
-        assert_eq!(counted.load(Ordering::Relaxed), 2);
-        fs::remove_dir_all(root).unwrap();
     }
 }

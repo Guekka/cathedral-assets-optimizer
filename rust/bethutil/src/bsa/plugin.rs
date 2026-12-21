@@ -15,7 +15,7 @@ fn extension(path: &Path) -> String {
 }
 
 /// Lists plugin files immediately inside `directory`, returning an empty list when it cannot be
-/// scanned. This matches the former non-throwing C++ policy helper.
+/// scanned. This matches the established non-throwing policy.
 #[must_use]
 pub fn list_plugins(directory: impl AsRef<Path>, settings: &Settings) -> Vec<PathBuf> {
     let Ok(entries) = fs::read_dir(directory) else {

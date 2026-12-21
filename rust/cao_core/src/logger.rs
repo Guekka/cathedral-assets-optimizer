@@ -263,14 +263,13 @@ fn thread_id() -> u32 {
 mod tests {
     use std::{
         fs,
-        path::PathBuf,
         sync::atomic::{AtomicUsize, Ordering},
     };
 
     use super::{backup_path, format_log_line, roll_log_files};
 
     #[test]
-    fn log_format_keeps_the_progress_window_record_shape() {
+    fn log_format_keeps_the_legacy_record_shape() {
         let formatted = format_log_line(
             4,
             "hello",
@@ -306,6 +305,6 @@ mod tests {
         assert_eq!(fs::read(backup_path(&current, 2)).unwrap(), b"backup-1");
         assert_eq!(fs::read(backup_path(&current, 19)).unwrap(), b"backup-18");
         assert!(!backup_path(&current, 20).exists());
-        fs::remove_dir_all(PathBuf::from(directory)).unwrap();
+        fs::remove_dir_all(directory).unwrap();
     }
 }

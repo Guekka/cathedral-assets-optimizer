@@ -159,7 +159,7 @@ const DUMMY_STARFIELD: &[u8] = &[
 ];
 
 impl Settings {
-    /// Returns the existing per-game BSA preset. `TES3` and `Custom` retain the C++ behavior of
+    /// Returns the existing per-game BSA preset. `TES3` and `Custom` retain the legacy behavior of
     /// falling back to the Skyrim Special Edition defaults.
     #[must_use]
     pub fn for_game(game: Game) -> Self {
@@ -194,12 +194,6 @@ impl Settings {
                 settings
             }
         }
-    }
-
-    /// Compatibility spelling for callers ported from the C++ `Settings::get` API.
-    #[must_use]
-    pub fn get(game: Game) -> Self {
-        Self::for_game(game)
     }
 }
 
