@@ -48,7 +48,7 @@ void GeneralBSAModule::settings_to_ui(const Settings &settings)
     ui_->dontCompress->setChecked(!profile.bsa_allow_compression);
 
     // Only show override toggle when it makes sense.
-    if (profile.target_game != btu::Game::FNV)
+    if (profile.target_game != Game::FNV)
     {
         ui_->makeOverrides->setChecked(false);
         ui_->makeOverrides->hide();
@@ -61,7 +61,7 @@ void GeneralBSAModule::ui_to_settings(Settings &settings) const
 {
     const bool base = ui_->baseGroupBox->isChecked();
 
-    auto &profile = settings.current_profile();
+    auto profile = settings.current_profile();
     if (base && ui_->BSAExtract->isChecked())
         profile.bsa_operation = BsaOperation::Extract;
     else if (base && ui_->BSACreate->isChecked())
@@ -73,20 +73,21 @@ void GeneralBSAModule::ui_to_settings(Settings &settings) const
     profile.bsa_remove_files       = !ui_->dontRemoveFiles->isChecked();
     profile.bsa_allow_compression  = !ui_->dontCompress->isChecked();
     profile.bsa_make_overrides     = ui_->makeOverrides->isChecked();
+    settings.replace_current_profile(std::move(profile));
 }
 
-auto GeneralBSAModule::is_supported_game(btu::Game game) const noexcept -> bool
+auto GeneralBSAModule::is_supported_game(Game game) const noexcept -> bool
 {
     switch (game)
     {
-        case btu::Game::TES3:
-        case btu::Game::TES4:
-        case btu::Game::SLE:
-        case btu::Game::SSE:
-        case btu::Game::FNV:
-        case btu::Game::FO4:
-        case btu::Game::Starfield: return true;
-        case btu::Game::Custom: return false;
+        case Game::TES3:
+        case Game::TES4:
+        case Game::SLE:
+        case Game::SSE:
+        case Game::FNV:
+        case Game::FO4:
+        case Game::Starfield: return true;
+        case Game::Custom: return false;
     }
     return false;
 }

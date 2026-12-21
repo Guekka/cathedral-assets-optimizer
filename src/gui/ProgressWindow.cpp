@@ -8,9 +8,6 @@
 #include "ui_ProgressWindow.h"
 #include "utils/utils.hpp"
 
-#include <btu/common/algorithms.hpp>
-#include <btu/common/metaprogramming.hpp>
-
 #include <QCloseEvent>
 #include <QDesktopServices>
 #include <QFile>
@@ -21,8 +18,8 @@ namespace cao {
 
 constexpr int k_max_log_entries = 5000;
 
-LogReader::LogReader(btu::Path log_file_path)
-    : log_file_path_(BTU_MOV(log_file_path))
+LogReader::LogReader(std::filesystem::path log_file_path)
+    : log_file_path_(std::move(log_file_path))
 {
 }
 
@@ -48,7 +45,7 @@ auto LogReader::update() -> std::vector<LogEntry>
     return entries;
 }
 
-auto LogReader::get_log_path() const noexcept -> btu::Path
+auto LogReader::get_log_path() const noexcept -> const std::filesystem::path &
 {
     return log_file_path_;
 }
@@ -73,7 +70,7 @@ auto LogReader::read_line(QTextStream &log_stream) -> LogEntry
 
         log_line.append(log_stream.readLine());
     }
-    return LogEntry(BTU_MOV(log_line));
+    return LogEntry(std::move(log_line));
 }
 
 void LogReader::update_last_read(QTextStream &ts)
@@ -95,9 +92,9 @@ void LogReader::advance_to_last_read(QTextStream &log_stream)
 }
 
 LogReader::LogEntry::LogEntry(QString line)
-    : text(BTU_MOV(line))
+    : text(std::move(line))
 {
-    // We know our CustomFormatter is used. Time always uses the same number of chars, 24
+    // Rust logging keeps a fixed-width local timestamp prefix of 24 characters.
     constexpr int time_length = 24;
     const auto level_end      = text.indexOf(' ', time_length) - time_length;
     const auto line_severity  = text.mid(time_length, level_end);
@@ -105,14 +102,14 @@ LogReader::LogEntry::LogEntry(QString line)
     severity = plog::severityFromString(qPrintable(line_severity));
 }
 LogReader::LogEntry::LogEntry(QString line, plog::Severity severity)
-    : text(BTU_MOV(line))
+    : text(std::move(line))
     , severity(severity)
 {
 }
 
 ProgressWindow::ProgressWindow(LogReader log_reader, QWidget *parent)
     : QWidget(parent)
-    , log_reader_(BTU_MOV(log_reader))
+    , log_reader_(std::move(log_reader))
     , ui_(std::make_unique<Ui::ProgressWindow>())
 {
     ui_->setupUi(this);
@@ -130,7 +127,7 @@ ProgressWindow::ProgressWindow(LogReader log_reader, QWidget *parent)
     connect(ui_->clearLog, &QPushButton::clicked, this, [this] { ui_->log->clear(); });
 
     connect(ui_->openLogFile, &QPushButton::clicked, this, [this] {
-        const auto path = to_qstring(btu::fs::absolute(log_reader_.get_log_path()).u8string());
+        const auto path = to_qstring(std::filesystem::absolute(log_reader_.get_log_path()).u8string());
         QDesktopServices::openUrl(QUrl("file:///" + path));
     });
 

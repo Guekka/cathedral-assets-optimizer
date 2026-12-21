@@ -6,15 +6,16 @@
 #include "ProfilesManagerWindow.hpp"
 
 #include "settings/json.hpp"
+#include "settings/rust_adapter.hpp"
 #include "settings/settings.hpp"
 #include "ui_ProfilesManagerWindow.h"
 #include "utils/utils.hpp"
 
-#include <flux.hpp>
-
 #include <QFileDialog>
 #include <QInputDialog>
 #include <QMessageBox>
+
+#include <filesystem>
 
 namespace cao {
 ProfilesManagerWindow::ProfilesManagerWindow(Settings &profiles, QWidget *parent)
@@ -25,16 +26,18 @@ ProfilesManagerWindow::ProfilesManagerWindow(Settings &profiles, QWidget *parent
     ui_->setupUi(this);
 
     auto &games = *ui_->games;
-    set_data(games, "Morrowind", btu::Game::TES3);
-    set_data(games, "Oblivion", btu::Game::TES4);
-    set_data(games, "Skyrim LE (2011)", btu::Game::SLE);
-    set_data(games, "Skyrim SE (2016)", btu::Game::SSE);
-    set_data(games, "Fallout New Vegas", btu::Game::FNV);
-    set_data(games, "Fallout 4 NG", btu::Game::FO4);
-    set_data(games, "Starfield", btu::Game::Starfield);
+    set_data(games, "Morrowind", Game::TES3);
+    set_data(games, "Oblivion", Game::TES4);
+    set_data(games, "Skyrim LE (2011)", Game::SLE);
+    set_data(games, "Skyrim SE (2016)", Game::SSE);
+    set_data(games, "Fallout New Vegas", Game::FNV);
+    set_data(games, "Fallout 4 NG", Game::FO4);
+    set_data(games, "Starfield", Game::Starfield);
 
     connect(ui_->games, &QComboBox::currentIndexChanged, this, [this] {
-        profiles_.current_profile().target_game = ui_->games->currentData().value<btu::Game>();
+        auto profile        = profiles_.current_profile();
+        profile.target_game = ui_->games->currentData().value<Game>();
+        profiles_.replace_current_profile(std::move(profile));
     });
 
     connect(ui_->profiles, &QComboBox::currentTextChanged, this, [this](const QString &text) {
@@ -75,9 +78,9 @@ void ProfilesManagerWindow::update_profiles(QComboBox &box)
 {
     box.clear();
 
-    const auto profiles = flux::from(profiles_.list_profiles())
-                              .map([](const auto &p) { return QString::fromUtf8(p.data(), p.size()); })
-                              .to<QList>();
+    auto profiles = QStringList{};
+    for (const auto &profile : profiles_.list_profiles())
+        profiles.push_back(QString::fromUtf8(profile.data(), profile.size()));
 
     box.addItems(profiles);
     const bool success = select_text(box, to_qstring(profiles_.current_profile_name()));
@@ -141,17 +144,33 @@ void ProfilesManagerWindow::import_profile()
                                                        QString(),
                                                        tr("Profiles (*.json)"));
 
-    const auto path = btu::Path(to_u8string(raw_path));
+    const auto path = std::filesystem::path(to_u8string(raw_path));
 
-    auto profile = json::read_from_file<Profile>(path);
-    if (!profile)
+    auto profile = Profile{};
+    auto loaded  = false;
+    if (const auto persisted = json::read_text_from_file(path))
+    {
+        try
+        {
+            const auto normalized
+                = settings_detail::rust_profile_json(settings_detail::RustJsonRequest::NormalizeProfile,
+                                                     0,
+                                                     *persisted);
+            profile = nlohmann::json::parse(normalized).get<Profile>();
+            loaded  = true;
+        }
+        catch (const std::exception &)
+        {
+        }
+    }
+    if (!loaded)
     {
         QMessageBox::critical(this, tr("Error"), tr("Failed to load profile"));
         return;
     }
 
     const auto name = path.filename().u8string();
-    profiles_.create_profile(name, *std::move(profile));
+    profiles_.create_profile(name, std::move(profile));
 }
 
 void ProfilesManagerWindow::export_selected_profile()
@@ -166,7 +185,19 @@ void ProfilesManagerWindow::export_selected_profile()
     const auto &current = ui_->profiles->currentText();
     const auto profile  = profiles_.get_profile(to_u8string(current)).value();
 
-    if (!json::save_to_file(profile, to_u8string(path)))
-        QMessageBox::critical(this, tr("Error"), tr("Failed to save profile"));
+    try
+    {
+        const auto serialized = nlohmann::json(profile).dump();
+        const auto normalized
+            = settings_detail::rust_profile_json(settings_detail::RustJsonRequest::NormalizeProfile,
+                                                 0,
+                                                 serialized);
+        if (json::save_to_file(nlohmann::json::parse(normalized), to_u8string(path)))
+            return;
+    }
+    catch (const std::exception &)
+    {
+    }
+    QMessageBox::critical(this, tr("Error"), tr("Failed to save profile"));
 }
 } // namespace cao

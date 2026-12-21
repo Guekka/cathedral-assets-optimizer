@@ -27,6 +27,38 @@ cmake --build build/ninja-linux-prebuilt-qt
 
 All prebuilt-Qt presets use the checked-in `cmake/prebuilt-qt-ports` overlay. Its vcpkg version is a shim marker; the actual Qt version comes from the SDK or Nix package.
 
+## Rust workspace
+
+The repository root is a Cargo workspace with two crates:
+
+- `rust/cao_core`: CAO's non-GUI manager and processing pipeline.
+- `rust/bethutil`: Bethutil's shared Rust backend and game/archive policies.
+
+The CAO Rust manager depends on Bethutil as a workspace path dependency. Rust owns CLI argument
+parsing and run orchestration, profile parsing and built-in defaults, the settings store and
+profile/per-file collection mutations, file persistence and platform paths, per-file rule matching,
+Rust log-file rotation and record formatting, and the archive, plugin, mod-manager, animation, NIF,
+and texture backends. C++ retains Qt startup, GUI callbacks, a Qt-facing settings projection, and
+widgets; its logger bridge only forwards records and initialization to Rust. It forwards arguments to Rust
+without interpreting CLI options. Each projection owns an independent opaque Rust `SettingsStore`
+handle, and profile/per-file edits,
+selection, snapshots, and persistence go through store commands rather than replacing Rust state
+from C++ before every operation. The adapter uses `cao_core_settings_store` for mutable state,
+`cao_core_profile_json` for one-shot profile helpers, and `cao_core_cli_prepare`/`cao_core_cli_run`
+for CLI dispatch. Bethutil's C++ surface
+is limited to GUI configuration types and the `common/string.cpp` UTF-8 shim; its backend adapters
+and C ABI have been removed. The GUI manager invokes `cao_core_run_manager`.
+
+After configuring CMake (which extracts Bethutil's archived fixtures under `build/bethutil/tests`),
+run the workspace Rust tests from the repository root with:
+
+```sh
+BETHUTIL_BSA_TEST_DATA_DIR=build/bethutil/tests \
+BETHUTIL_TEX_TEST_DATA_DIR=build/bethutil/tests \
+CARGO_TARGET_DIR=build/rust-target \
+cargo test --workspace --locked
+```
+
 See [the wiki](https://gitlab.com/G_ka/sse-assets-optimiser/wikis/Build-instructions).
 
 For detailed Windows and Linux/Nix build instructions, see [building CAO from source](docs/build.md).

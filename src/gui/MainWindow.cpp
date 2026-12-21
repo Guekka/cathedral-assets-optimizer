@@ -18,12 +18,12 @@
 #include "ui_MainWindow.h"
 #include "utils/utils.hpp"
 
-#include <plog/Log.h>
-
 #include <QDesktopServices>
 #include <QDragEnterEvent>
 #include <QFileDialog>
 #include <QMessageBox>
+
+#include <filesystem>
 #include <QMimeData>
 #include <QUrl>
 
@@ -37,7 +37,7 @@ auto get_dark_style_sheet() noexcept -> QString
     QFile f(":qdarkstyle/style.qss");
     if (!f.open(QFile::ReadOnly | QFile::Text))
     {
-        PLOG_ERROR << "Cannot set dark style";
+        log_message(LogLevel::Error, "Cannot set dark style");
         return {};
     }
     return f.readAll();
@@ -116,15 +116,16 @@ void set_gui_level(ModuleDisplay &modules, Ui::MainWindow &ui, const Settings &s
 void ui_to_settings(const Ui::MainWindow &ui, const ModuleDisplay &module_display, Settings &settings)
 {
     settings.gui.gui_theme = ui.actionEnableDarkTheme->isChecked() ? GuiTheme::Dark : GuiTheme::Light;
+    auto profile           = settings.current_profile();
 
     switch (settings.gui.gui_mode)
     {
         case GuiMode::QuickOptimize:
         {
             if (ui.profiles->currentText() == "SLE")
-                settings.current_profile() = Profile::make_base(btu::Game::SLE);
+                profile = Profile::make_base(Game::SLE);
             else if (ui.profiles->currentText() == "SSE")
-                settings.current_profile() = Profile::make_base(btu::Game::SSE);
+                profile = Profile::make_base(Game::SSE);
             else
                 throw UiException("Invalid profile selected");
             break;
@@ -133,11 +134,11 @@ void ui_to_settings(const Ui::MainWindow &ui, const ModuleDisplay &module_displa
         case GuiMode::Advanced: break; // nothing to do
     }
 
-    settings.current_profile().input_path        = ui.inputDirTextEdit->text().toStdString();
-    settings.current_profile().dry_run           = ui.dryRunCheckBox->isChecked();
-    settings.current_profile().mods_blacklist    = {}; // TODO
-    settings.current_profile().optimization_mode = ui.modeChooserComboBox->currentData()
-                                                       .value<OptimizationMode>();
+    profile.input_path        = ui.inputDirTextEdit->text().toStdString();
+    profile.dry_run           = ui.dryRunCheckBox->isChecked();
+    profile.mods_blacklist    = {}; // TODO
+    profile.optimization_mode = ui.modeChooserComboBox->currentData().value<OptimizationMode>();
+    settings.replace_current_profile(std::move(profile));
 
     // has to be last because may rely on GuiSettings being already filled
     for (const auto *module : module_display.get_modules())
@@ -158,12 +159,10 @@ void settings_to_ui(const Settings &settings, Ui::MainWindow &ui, ModuleDisplay 
     bool success = select_data(*ui.modeChooserComboBox, settings.current_profile().optimization_mode);
     show_message_box_on_failure(success);
 
-    const auto profiles = [&settings]() -> std::vector<std::u8string_view> {
-        using namespace std::literals;
-
+    const auto profiles = [&settings]() -> std::vector<std::u8string> {
         switch (settings.gui.gui_mode)
         {
-            case GuiMode::QuickOptimize: return {u8"SLE"sv, u8"SSE"sv};
+            case GuiMode::QuickOptimize: return {u8"SLE", u8"SSE"};
             case GuiMode::Medium: [[fallthrough]];
             case GuiMode::Advanced: [[fallthrough]];
             default: return settings.list_profiles();
@@ -239,7 +238,7 @@ MainWindow::MainWindow(Settings settings, QWidget *parent)
     });
 
     connect(ui_->actionOpen_config_dir, &QAction::triggered, this, [this] {
-        const auto dir = to_qstring(btu::fs::absolute(settings_.config_directory()).u8string());
+        const auto dir = to_qstring(std::filesystem::absolute(settings_.config_directory()).u8string());
         QDesktopServices::openUrl(QUrl("file:///" + dir));
     });
 

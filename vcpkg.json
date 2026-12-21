@@ -2,13 +2,12 @@
   "name": "cathedral-assets-optimizer",
   "version-string": "7.0.a",
   "dependencies": [
-    "bethutil",
+    "catch2",
     "doctest",
-    "fmt",
     "nlohmann-json",
-    "nifly",
-    "platform-folders",
     "plog",
+    "utf8h",
+    "zlib",
     {
       "name": "qtbase",
       "default-features": false,

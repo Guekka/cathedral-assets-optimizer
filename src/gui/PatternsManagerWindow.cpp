@@ -10,11 +10,12 @@
 
 #include <QInputDialog>
 #include <QMessageBox>
+#include <QSignalBlocker>
 
 namespace cao {
-PatternItem::PatternItem(PerFileSettings &pfs, QListWidget *parent)
+PatternItem::PatternItem(const PerFileSettings &pfs, QListWidget *parent)
     : QListWidgetItem(to_qstring(pfs.pattern.text()), parent, UserType)
-    , pfs_(pfs)
+    , previous_text_(pfs.pattern.text())
 {
     setFlags(Qt::ItemIsSelectable | Qt::ItemIsEditable | Qt::ItemIsDragEnabled | Qt::ItemIsEnabled);
 
@@ -27,11 +28,16 @@ PatternItem::PatternItem(PerFileSettings &pfs, QListWidget *parent)
     }
 }
 
-const std::u8string PatternItem::update_text()
+auto PatternItem::update_text() -> std::u8string
 {
-    const auto old = pfs_.pattern.text();
-    pfs_.pattern   = Pattern{to_u8string(text()), pfs_.pattern.type()};
+    auto old       = std::move(previous_text_);
+    previous_text_ = to_u8string(text());
     return old;
+}
+
+void PatternItem::restore_text(std::u8string text)
+{
+    previous_text_ = std::move(text);
 }
 
 PatternsManagerWindow::PatternsManagerWindow(Settings &settings, QWidget *parent)
@@ -69,8 +75,8 @@ void PatternsManagerWindow::update_patterns(QListWidget &list)
     // Clear current item first to fix an issue with currentRowChanged signal.
     list.setCurrentItem(nullptr);
     list.clear();
-    auto per_file_settings = settings_.current_profile().per_file_settings();
-    for (PerFileSettings *pfs : per_file_settings)
+    const auto per_file_settings = settings_.current_profile().per_file_settings();
+    for (const PerFileSettings *pfs : per_file_settings)
     {
         if (pfs->pattern.text() == k_default_pattern.text())
             continue;
@@ -81,8 +87,28 @@ void PatternsManagerWindow::update_patterns(QListWidget &list)
 
 void PatternsManagerWindow::update_pattern(QListWidgetItem *item)
 {
-    const auto old_pattern = static_cast<PatternItem *>(item)->update_text();
+    auto *pattern_item     = static_cast<PatternItem *>(item);
+    const auto old_pattern = pattern_item->update_text();
     const auto new_pattern = to_u8string(item->text());
+
+    try
+    {
+        if (!settings_.rename_current_per_file_settings(old_pattern, new_pattern))
+        {
+            const QSignalBlocker blocker(ui_->patterns);
+            item->setText(to_qstring(old_pattern));
+            pattern_item->restore_text(old_pattern);
+            return;
+        }
+    }
+    catch (const std::exception &error)
+    {
+        QMessageBox::warning(this, tr("Invalid pattern"), QString::fromUtf8(error.what()));
+        const QSignalBlocker blocker(ui_->patterns);
+        item->setText(to_qstring(old_pattern));
+        pattern_item->restore_text(old_pattern);
+        return;
+    }
 
     if (settings_.gui.selected_pattern == old_pattern && old_pattern != new_pattern)
         settings_.gui.selected_pattern = new_pattern;
@@ -91,7 +117,7 @@ void PatternsManagerWindow::update_pattern(QListWidgetItem *item)
 void PatternsManagerWindow::move_pattern(
     const QModelIndex, int source_row, int, const QModelIndex, int destination_row)
 {
-    settings_.current_profile().move_per_file_settings(source_row, destination_row);
+    static_cast<void>(settings_.move_current_per_file_settings(source_row, destination_row));
     update_patterns(*ui_->patterns);
 }
 
@@ -106,8 +132,8 @@ void PatternsManagerWindow::create_pattern()
     const auto new_pfs_name = to_u8string(pat_name);
 
     // Check whether such pattern already exists.
-    auto all_pfs = settings_.current_profile().per_file_settings();
-    auto found   = std::ranges::find(all_pfs, new_pfs_name, [](const PerFileSettings *pfs) {
+    const auto all_pfs = settings_.current_profile().per_file_settings();
+    const auto found   = std::ranges::find(all_pfs, new_pfs_name, [](const PerFileSettings *pfs) {
         return pfs->pattern.text();
     });
 
@@ -162,7 +188,7 @@ void PatternsManagerWindow::create_pattern()
 
     new_pfs.pattern = Pattern{new_pfs_name, pattern_type};
 
-    settings_.current_profile().prepend_per_file_settings(std::move(new_pfs));
+    settings_.prepend_current_per_file_settings(std::move(new_pfs));
     update_patterns(*ui_->patterns);
 }
 
@@ -187,7 +213,7 @@ void PatternsManagerWindow::delete_current_pattern()
     if (current_per_file_settings(settings_).pattern.text() == to_u8string(current))
         settings_.gui.selected_pattern = k_default_pattern.text();
 
-    settings_.current_profile().remove_per_file_settings(to_u8string(current));
+    static_cast<void>(settings_.remove_current_per_file_settings(to_u8string(current)));
     update_patterns(*ui_->patterns);
 }
 

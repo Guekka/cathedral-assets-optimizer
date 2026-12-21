@@ -4,11 +4,33 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 #pragma once
 
-#include <nlohmann/json.hpp>
+#include "json.hpp"
 
 #include <QObject>
 
 namespace cao {
+
+enum class Game : std::uint8_t
+{
+    TES3,
+    TES4,
+    FNV,
+    SLE,
+    SSE,
+    FO4,
+    Starfield,
+    Custom,
+};
+
+NLOHMANN_JSON_SERIALIZE_ENUM(Game,
+                             {{Game::TES3, "tes3"},
+                              {Game::TES4, "tes4"},
+                              {Game::FNV, "fnv"},
+                              {Game::SLE, "sle"},
+                              {Game::SSE, "sse"},
+                              {Game::FO4, "fo4"},
+                              {Game::Starfield, "starfield"},
+                              {Game::Custom, "custom"}})
 
 enum class OptimizationMode : std::uint8_t
 {
@@ -57,3 +79,4 @@ Q_DECLARE_METATYPE(cao::OptimizationMode)
 Q_DECLARE_METATYPE(cao::TextureResizingMode)
 Q_DECLARE_METATYPE(cao::GuiMode)
 Q_DECLARE_METATYPE(cao::GuiTheme)
+Q_DECLARE_METATYPE(cao::Game)

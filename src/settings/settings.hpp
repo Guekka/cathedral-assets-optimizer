@@ -23,26 +23,43 @@ struct GuiSettings
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(
     GuiSettings, gui_theme, remember_gui_mode, gui_mode, first_run, selected_pattern)
 
+/// Qt-facing snapshot of the Rust SettingsStore; mutations and persistence are delegated through
+/// the settings adapter.
 class Settings
 {
 public:
-    void create_profile(std::u8string profile_name, Profile base_profile) noexcept;
+    Settings() = default;
+    ~Settings();
+    Settings(const Settings &other);
+    Settings(Settings &&other) noexcept;
+    auto operator=(const Settings &other) -> Settings &;
+    auto operator=(Settings &&other) noexcept -> Settings &;
+
+    void create_profile(std::u8string profile_name, Profile base_profile);
 
     [[nodiscard]] auto current_profile() const noexcept -> const Profile &;
-    [[nodiscard]] auto current_profile() noexcept -> Profile &;
+    void replace_current_profile(Profile profile);
 
     [[nodiscard]] auto current_profile_name() const noexcept -> std::u8string_view;
 
-    [[nodiscard]] auto set_current_profile(std::u8string_view profile) noexcept -> bool;
-    [[nodiscard]] auto get_profile(std::u8string_view profile_name) const noexcept -> std::optional<Profile>;
+    [[nodiscard]] auto set_current_profile(std::u8string_view profile) -> bool;
+    [[nodiscard]] auto get_profile(std::u8string_view profile_name) const -> std::optional<Profile>;
 
-    [[nodiscard]] auto list_profiles() const noexcept -> std::vector<std::u8string_view>;
+    [[nodiscard]] auto list_profiles() const -> std::vector<std::u8string>;
 
-    void remove(std::u8string_view profile) noexcept;
+    void remove(std::u8string_view profile);
 
-    [[nodiscard]] static auto make_base() noexcept -> Settings;
+    void prepend_current_per_file_settings(PerFileSettings settings);
+    [[nodiscard]] auto replace_current_per_file_settings(std::u8string_view pattern, PerFileSettings settings)
+        -> bool;
+    [[nodiscard]] auto remove_current_per_file_settings(std::u8string_view pattern) -> bool;
+    [[nodiscard]] auto move_current_per_file_settings(std::size_t source, std::size_t destination) -> bool;
+    [[nodiscard]] auto rename_current_per_file_settings(std::u8string_view old_pattern,
+                                                        std::u8string_view new_pattern) -> bool;
+    [[nodiscard]] auto current_profile_json() -> std::string;
+    [[nodiscard]] auto save_to_rust_store() const -> bool;
 
-    static constexpr auto k_app_name = "cathedral_assets_optimizer";
+    [[nodiscard]] static auto make_base() -> Settings;
 
     [[nodiscard]] static auto config_directory() noexcept -> std::filesystem::path;
     [[nodiscard]] static auto state_directory() noexcept -> std::filesystem::path;
@@ -51,14 +68,21 @@ public:
     GuiSettings gui{};
 
 private:
+    friend auto load_settings() -> Settings;
+
     std::vector<std::pair<std::u8string, Profile>> profiles_;
     size_t current_profile_index_ = 0;
+    mutable void *rust_store_{};
+
+    void release_rust_store() noexcept;
+    void ensure_rust_store() const;
+    [[nodiscard]] auto projection_json() const -> std::string;
+    void apply_rust_snapshot(std::string_view snapshot, bool apply_gui = false);
 
 public:
     NLOHMANN_DEFINE_TYPE_INTRUSIVE(Settings, gui, profiles_, current_profile_index_)
 };
 
-[[nodiscard]] auto current_per_file_settings(Settings &sets) -> PerFileSettings &;
 [[nodiscard]] auto current_per_file_settings(const Settings &sets) -> const PerFileSettings &;
 
 [[nodiscard]] auto save_settings(const Settings &settings) -> bool;

@@ -7,7 +7,7 @@
 
 #include "IWindowModule.hpp"
 
-#include <btu/common/games.hpp>
+#include "settings/base_types.hpp"
 
 namespace Ui {
 class AdvancedAnimationsModule;
@@ -38,6 +38,6 @@ private:
 
     void settings_to_ui(const Settings &settings) override;
 
-    [[nodiscard]] auto is_supported_game(btu::Game game) const noexcept -> bool override;
+    [[nodiscard]] auto is_supported_game(Game game) const noexcept -> bool override;
 };
 } // namespace cao

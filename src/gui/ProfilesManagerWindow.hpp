@@ -7,7 +7,7 @@
 
 #include "settings/base_types.hpp"
 
-#include <btu/common/games.hpp>
+#include "settings/base_types.hpp"
 
 #include <QCoreApplication>
 #include <QDialog>

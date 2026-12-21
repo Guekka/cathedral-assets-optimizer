@@ -6,7 +6,7 @@
 
 #include "settings/settings.hpp"
 
-#include <btu/common/games.hpp>
+#include "settings/base_types.hpp"
 
 #include <QWidget>
 
@@ -24,7 +24,7 @@ public:
 
     virtual void ui_to_settings(Settings &settings) const = 0;
 
-    [[nodiscard]] virtual auto is_supported_game(btu::Game game) const noexcept -> bool = 0;
+    [[nodiscard]] virtual auto is_supported_game(Game game) const noexcept -> bool = 0;
 
 private:
     virtual void settings_to_ui(const Settings &settings) = 0;

@@ -10,6 +10,8 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 include(cmake/BuildType.cmake)
 
+set(RUST_WORKSPACE_TARGET_DIR "${CMAKE_BINARY_DIR}/rust-target")
+add_subdirectory(bethutil)
 add_subdirectory(src)
 
 if(CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME AND BUILD_TESTING)

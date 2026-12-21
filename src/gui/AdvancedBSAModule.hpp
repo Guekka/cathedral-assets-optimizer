@@ -36,6 +36,6 @@ private:
 
     void settings_to_ui(const Settings &settings) override;
 
-    [[nodiscard]] auto is_supported_game(btu::Game game) const noexcept -> bool override;
+    [[nodiscard]] auto is_supported_game(Game game) const noexcept -> bool override;
 };
 } // namespace cao

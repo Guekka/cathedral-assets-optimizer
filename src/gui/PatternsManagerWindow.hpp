@@ -24,12 +24,13 @@ class Settings;
 class PatternItem : public QListWidgetItem
 {
 public:
-    explicit PatternItem(PerFileSettings &pfs, QListWidget *parent = nullptr);
+    explicit PatternItem(const PerFileSettings &pfs, QListWidget *parent = nullptr);
 
-    const std::u8string update_text();
+    [[nodiscard]] auto update_text() -> std::u8string;
+    void restore_text(std::u8string text);
 
 private:
-    PerFileSettings &pfs_; // NOLINT(cppcoreguidelines-avoid-const-or-ref-data-members)
+    std::u8string previous_text_;
 };
 
 class PatternsManagerWindow final : public QDialog
@@ -43,7 +44,7 @@ public:
     PatternsManagerWindow(PatternsManagerWindow &&)      = delete;
 
     auto operator=(const PatternsManagerWindow &) -> PatternsManagerWindow & = delete;
-    auto operator=(PatternsManagerWindow &&) -> PatternsManagerWindow      & = delete;
+    auto operator=(PatternsManagerWindow &&) -> PatternsManagerWindow &      = delete;
 
     ~PatternsManagerWindow() override; // = default
 

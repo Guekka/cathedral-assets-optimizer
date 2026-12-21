@@ -367,6 +367,10 @@ coverage*[.json, .xml, .info]
 *.coverage
 *.coveragexml
 
+# Rust build artifacts
+/target/
+/rust/**/target/
+
 # NCrunch
 _NCrunch_*
 .*crunch*.local.xml

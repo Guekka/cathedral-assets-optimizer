@@ -53,7 +53,7 @@ void AdvancedMeshesModule::settings_to_ui(const Settings &settings)
 
 void AdvancedMeshesModule::ui_to_settings(Settings &settings) const
 {
-    auto &pfs       = current_per_file_settings(settings);
+    auto pfs        = current_per_file_settings(settings);
     const bool base = ui_->mainGroupBox->isChecked();
 
     if (base && ui_->necessaryOptimizationRadioButton->isChecked())
@@ -65,22 +65,24 @@ void AdvancedMeshesModule::ui_to_settings(Settings &settings) const
     }
     else
         pfs.nif_optimize = OptimizeType::None;
+
+    static_cast<void>(settings.replace_current_per_file_settings(pfs.pattern.text(), std::move(pfs)));
 }
 
-auto AdvancedMeshesModule::is_supported_game(btu::Game game) const noexcept -> bool
+auto AdvancedMeshesModule::is_supported_game(Game game) const noexcept -> bool
 {
     switch (game)
     {
         // all these games appear to be supported here
         // <https://github.com/ousnius/nifly/blob/868b648b72392d3f8f582a28f819253dc5c6063e/include/BasicTypes.hpp#L150>
-        case btu::Game::TES4:
-        case btu::Game::SLE:
-        case btu::Game::SSE:
-        case btu::Game::FO4:
-        case btu::Game::Starfield: return true;
-        case btu::Game::TES3:
-        case btu::Game::FNV:
-        case btu::Game::Custom: return false;
+        case Game::TES4:
+        case Game::SLE:
+        case Game::SSE:
+        case Game::FO4:
+        case Game::Starfield: return true;
+        case Game::TES3:
+        case Game::FNV:
+        case Game::Custom: return false;
     }
     return false;
 }

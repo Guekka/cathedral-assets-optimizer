@@ -1,0 +1,3 @@
+[workspace]
+members = ["rust/bethutil", "rust/cao_core"]
+resolver = "3"

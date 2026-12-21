@@ -10,8 +10,6 @@
 #include "ui_AdvancedTexturesModule.h"
 #include "utils/utils.hpp"
 
-#include <btu/common/algorithms.hpp>
-
 #include <QMessageBox>
 #include <algorithm>
 #include <bit>
@@ -95,11 +93,11 @@ void AdvancedTexturesModule::settings_to_ui(const Settings &settings)
     // Resizing
     ui_->resizingBox->setChecked(/*checked=*/true);
     const bool success
-        = std::visit(btu::common::Overload{[this](std::monostate) {
+        = std::visit(Overloaded{[this](std::monostate) {
                                                ui_->resizingBox->setChecked(/*checked=*/false);
                                                return true;
                                            },
-                                           [this](btu::tex::ResizeRatio ratio) {
+                                            [this](ResizeRatio ratio) {
                                                const bool success = select_data(*ui_->resizingMode,
                                                                                 TextureResizingMode::ByRatio);
 
@@ -118,7 +116,7 @@ void AdvancedTexturesModule::settings_to_ui(const Settings &settings)
 
                                                return true;
                                            },
-                                           [this](btu::tex::Dimension dim) {
+                                            [this](Dimension dim) {
                                                const bool success = select_data(*ui_->resizingMode,
                                                                                 TextureResizingMode::BySize);
 
@@ -145,7 +143,7 @@ void AdvancedTexturesModule::settings_to_ui(const Settings &settings)
 
 void AdvancedTexturesModule::ui_to_settings(Settings &settings) const
 {
-    auto &pfs = current_per_file_settings(settings);
+    auto pfs = current_per_file_settings(settings);
 
     // Main
     pfs.tex_optimize = ui_->mainBox->isChecked() ? OptimizeType::Normal : OptimizeType::None;
@@ -159,25 +157,27 @@ void AdvancedTexturesModule::ui_to_settings(Settings &settings) const
         switch (ui_->resizingMode->currentData().value<TextureResizingMode>())
         {
             case TextureResizingMode::ByRatio:
-                pfs.tex.resize = btu::tex::ResizeRatio{
+                pfs.tex.resize = ResizeRatio{
                     .ratio = static_cast<uint8_t>(ui_->resizingWidth->value()),
                     .min   = ui_->resizingMinimumCheckBox->isChecked()
-                                 ? btu::tex::Dimension{static_cast<size_t>(ui_->resizingMinimumWidth->value()),
+                                 ? Dimension{static_cast<size_t>(ui_->resizingMinimumWidth->value()),
                                                      static_cast<size_t>(ui_->resizingMinimumHeight->value())}
-                                 : btu::tex::Dimension{0, 0}};
+                                 : Dimension{0, 0}};
                 break;
 
             case TextureResizingMode::BySize:
-                pfs.tex.resize = btu::tex::Dimension{.w = static_cast<size_t>(ui_->resizingWidth->value()),
-                                                     .h = static_cast<size_t>(ui_->resizingHeight->value())};
+                pfs.tex.resize = Dimension{.w = static_cast<size_t>(ui_->resizingWidth->value()),
+                                           .h = static_cast<size_t>(ui_->resizingHeight->value())};
                 break;
 
             case TextureResizingMode::None: break;
         }
     }
+
+    static_cast<void>(settings.replace_current_per_file_settings(pfs.pattern.text(), std::move(pfs)));
 }
 
-auto AdvancedTexturesModule::is_supported_game(btu::Game /*game*/) const noexcept -> bool
+auto AdvancedTexturesModule::is_supported_game(Game /*game*/) const noexcept -> bool
 {
     return true; // even if the game is not supported, the module is probably still useful
 }

@@ -6,10 +6,11 @@
 
 #include "base_types.hpp"
 #include "per_file_settings.hpp"
+#include "settings/domain_types.hpp"
 
-#include <btu/common/games.hpp>
-#include <btu/common/path.hpp>
 #include <nlohmann/json.hpp>
+
+#include <filesystem>
 
 namespace cao {
 enum class BsaOperation : std::uint8_t
@@ -34,22 +35,11 @@ public:
         0}; // Retained for compatibility with existing profile files; the Rust backend is CPU-only.
 
     OptimizationMode optimization_mode = OptimizationMode::SingleMod;
-    btu::Game target_game              = btu::Game::SSE;
+    Game target_game                   = Game::SSE;
 
-    btu::Path input_path;
+    std::filesystem::path input_path;
 
     std::vector<std::u8string> mods_blacklist;
-
-    [[nodiscard]] auto per_file_settings() noexcept -> std::vector<PerFileSettings *>
-    {
-        std::vector<PerFileSettings *> result;
-        for (auto &settings : per_file_settings_)
-            result.push_back(&settings);
-
-        result.push_back(&base_per_file_settings_);
-
-        return result;
-    }
 
     [[nodiscard]] auto per_file_settings() const noexcept -> std::vector<const PerFileSettings *>
     {
@@ -62,84 +52,54 @@ public:
         return result;
     }
 
-    void prepend_per_file_settings(PerFileSettings settings) noexcept
-    {
-        per_file_settings_.insert(per_file_settings_.begin(), std::move(settings));
-    }
-
-    void append_per_file_settings(PerFileSettings settings) noexcept
-    {
-        per_file_settings_.emplace_back(std::move(settings));
-    }
-
-    auto remove_per_file_settings(std::u8string_view text) noexcept -> bool
-    {
-        const auto it = std::ranges::find(per_file_settings_, text, [](const auto &pfs) {
-            return pfs.pattern.text();
-        });
-
-        if (it == per_file_settings_.end())
-            return false;
-
-        per_file_settings_.erase(it);
-        return true;
-    }
-
-    void move_per_file_settings(const int original_index, const int new_index) noexcept
-    {
-        if (original_index == new_index)
-            return;
-
-        auto target = new_index;
-        if (original_index < new_index)
-            target--;
-
-        const auto pfs = per_file_settings_[original_index];
-
-        per_file_settings_.erase(per_file_settings_.begin() + original_index);
-        per_file_settings_.insert(per_file_settings_.begin() + target, std::move(pfs));
-    }
-
-    [[nodiscard]] auto get_per_file_settings(const std::filesystem::path &path) const noexcept
-        -> PerFileSettings
-    {
-        const auto it = std::ranges::find_if(per_file_settings_, [&path](const auto &settings) {
-            return settings.matches(path);
-        });
-
-        if (it == per_file_settings_.end())
-            return base_per_file_settings_;
-
-        return *it;
-    }
-
-    [[nodiscard]] static auto make_base(btu::Game game) noexcept -> Profile;
+    [[nodiscard]] static auto make_base(Game game) -> Profile;
 
 private:
     PerFileSettings base_per_file_settings_;
     std::vector<PerFileSettings> per_file_settings_;
 
-    [[nodiscard]] static auto set_fnv_settings(Profile profile) noexcept -> Profile;
-
 public:
-    NLOHMANN_DEFINE_TYPE_INTRUSIVE(Profile,
-                                   bsa_operation,
-                                   bsa_make_dummy_plugins,
-                                   bsa_allow_compression,
-                                   bsa_make_overrides,
-                                   dry_run,
-                                   gpu_index,
-                                   optimization_mode,
-                                   target_game,
-                                   input_path,
-                                   mods_blacklist,
-                                   base_per_file_settings_,
-                                   per_file_settings_)
+    friend void to_json(nlohmann::json &json, const Profile &profile);
+    friend void from_json(const nlohmann::json &json, Profile &profile);
 };
 
 NLOHMANN_JSON_SERIALIZE_ENUM(BsaOperation,
                              {{BsaOperation::None, nullptr},
                               {BsaOperation::Create, "create"},
                               {BsaOperation::Extract, "extract"}})
+
+inline void to_json(nlohmann::json &json, const Profile &profile)
+{
+    json = nlohmann::json{{"bsa_operation", profile.bsa_operation},
+                          {"bsa_make_dummy_plugins", profile.bsa_make_dummy_plugins},
+                          {"bsa_allow_compression", profile.bsa_allow_compression},
+                          {"bsa_make_overrides", profile.bsa_make_overrides},
+                          {"dry_run", profile.dry_run},
+                          {"gpu_index", profile.gpu_index},
+                          {"optimization_mode", profile.optimization_mode},
+                          {"target_game", profile.target_game},
+                          {"input_path", profile.input_path},
+                          {"mods_blacklist", profile.mods_blacklist},
+                          {"base_per_file_settings_", profile.base_per_file_settings_},
+                          {"per_file_settings_", profile.per_file_settings_}};
+}
+
+inline void from_json(const nlohmann::json &json, Profile &profile)
+{
+    json.at("bsa_operation").get_to(profile.bsa_operation);
+    json.at("bsa_make_dummy_plugins").get_to(profile.bsa_make_dummy_plugins);
+    if (json.contains("bsa_remove_files"))
+        json.at("bsa_remove_files").get_to(profile.bsa_remove_files);
+    json.at("bsa_allow_compression").get_to(profile.bsa_allow_compression);
+    json.at("bsa_make_overrides").get_to(profile.bsa_make_overrides);
+    json.at("dry_run").get_to(profile.dry_run);
+    json.at("gpu_index").get_to(profile.gpu_index);
+    json.at("optimization_mode").get_to(profile.optimization_mode);
+    json.at("target_game").get_to(profile.target_game);
+    json.at("input_path").get_to(profile.input_path);
+    json.at("mods_blacklist").get_to(profile.mods_blacklist);
+    json.at("base_per_file_settings_").get_to(profile.base_per_file_settings_);
+    json.at("per_file_settings_").get_to(profile.per_file_settings_);
+}
 
 } // namespace cao

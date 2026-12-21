@@ -39,7 +39,7 @@ void ModuleDisplay::clear_modules()
     tab_widget_->setHidden(true);
 }
 
-void ModuleDisplay::hide_unsupported(const btu::Game target_game)
+void ModuleDisplay::hide_unsupported(const Game target_game)
 {
     for (auto module : get_modules())
     {

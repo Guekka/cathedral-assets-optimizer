@@ -5,11 +5,26 @@
 
 #pragma once
 
-#include <filesystem>
+#include <cstdint>
+#include <source_location>
+#include <string_view>
 
 namespace cao {
 
 constexpr auto k_log_file_name = "cao.log";
 
-[[nodiscard]] auto init_logging(const std::filesystem::path &log_directory) noexcept -> bool;
+enum class LogLevel : std::uint8_t
+{
+    Fatal   = 1,
+    Error   = 2,
+    Warning = 3,
+    Info    = 4,
+    Debug   = 5,
+    Verbose = 6,
+};
+
+[[nodiscard]] auto init_logging() noexcept -> bool;
+void log_message(LogLevel level,
+                 std::string_view message,
+                 std::source_location location = std::source_location::current()) noexcept;
 } // namespace cao

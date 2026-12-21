@@ -14,6 +14,15 @@
 #include <stdexcept>
 
 namespace cao {
+template<typename... Callable>
+struct Overloaded : Callable...
+{
+    using Callable::operator()...;
+};
+
+template<typename... Callable>
+Overloaded(Callable...) -> Overloaded<Callable...>;
+
 class UiException final : public std::runtime_error
 {
 public:

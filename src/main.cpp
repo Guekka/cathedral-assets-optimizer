@@ -3,23 +3,26 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-#include "cli_profile.hpp"
 #include "gui/MainWindow.hpp"
-#include "gui/utils/utils.hpp"
 #include "logger.hpp"
-#include "manager.hpp"
+#include "rust_core_ffi.hpp"
 #include "settings/settings.hpp"
 #include "version.hpp"
 
-#include <plog/Log.h>
+#include <nlohmann/json.hpp>
 
 #include <QApplication>
-#include <QCommandLineParser>
+#include <QByteArray>
+#include <QCoreApplication>
 #include <QLibraryInfo>
 #include <QMessageBox>
 #include <QTranslator>
-#include <filesystem>
-#include <utility>
+#include <iostream>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
 
 void init()
 {
@@ -50,10 +53,74 @@ void init_translations()
 void display_error(bool cli, const std::string &err)
 {
     std::cerr << err << '\n' << std::flush;
-    PLOG_FATAL << err;
+    cao::log_message(cao::LogLevel::Fatal, err);
     if (!cli)
         QMessageBox::critical(nullptr, "Unknown error", QString::fromStdString(err));
 }
+
+namespace {
+struct CliOutput
+{
+    std::string json;
+    bool received{};
+};
+
+extern "C" void cli_output(void *context, const CaoCoreSlice bytes) noexcept
+{
+    if (context == nullptr || (bytes.data == nullptr && bytes.len != 0))
+        return;
+    try
+    {
+        auto &output = *static_cast<CliOutput *>(context);
+        output.json.assign(reinterpret_cast<const char *>(bytes.data), bytes.len);
+        output.received = true;
+    }
+    catch (...)
+    {
+    }
+}
+
+[[nodiscard]] auto run_rust_cli(void *plan, const CaoCoreGuiCallbacks *callbacks)
+    -> std::optional<std::string>
+{
+    auto output       = CliOutput{};
+    const auto called = cao_core_cli_run(plan, callbacks, &output, cli_output);
+    if (called == 0 || !output.received)
+        return "Rust CLI could not run the requested operation";
+
+    try
+    {
+        const auto response = nlohmann::json::parse(output.json);
+        if (response.contains("error"))
+            return response.at("error").get<std::string>();
+        if (!response.value("ok", false))
+            return "Rust CLI returned an invalid response";
+    }
+    catch (const std::exception &error)
+    {
+        return std::string("Rust CLI returned invalid JSON: ") + error.what();
+    }
+    return std::nullopt;
+}
+
+[[nodiscard]] auto prepare_rust_cli(const QCoreApplication &app, void **plan) -> std::uint8_t
+{
+    const auto arguments = app.arguments();
+    auto encoded         = std::vector<QByteArray>{};
+    encoded.reserve(static_cast<std::size_t>(arguments.size()));
+    for (const auto &argument : arguments)
+        encoded.push_back(argument.toUtf8());
+
+    auto slices = std::vector<CaoCoreSlice>{};
+    slices.reserve(encoded.size());
+    for (const auto &argument : encoded)
+    {
+        slices.push_back({reinterpret_cast<const std::uint8_t *>(argument.constData()),
+                          static_cast<std::size_t>(argument.size())});
+    }
+    return cao_core_cli_prepare({slices.data(), slices.size()}, plan);
+}
+} // namespace
 
 auto main(int argc, char *argv[]) -> int
 {
@@ -61,19 +128,26 @@ auto main(int argc, char *argv[]) -> int
 
     init();
 
-    QCommandLineParser parser;
-    parser.addPositionalArgument("profile", "The profile name, or a JSON path when using --json");
-    parser.addPositionalArgument("modPaths",
-                                 "Optional mod paths to process instead of the profile's input path",
-                                 "[modPaths...]");
-    parser.addOption({"cli", "Do not run the GUI"});
-    parser.addOption({"json", "Load the profile from a JSON file"});
-    parser.process(*app);
+    auto *raw_cli_plan     = static_cast<void *>(nullptr);
+    const auto launch_mode = prepare_rust_cli(*app, &raw_cli_plan);
+    auto cli_plan = std::unique_ptr<void, decltype(&cao_core_cli_drop)>(raw_cli_plan, cao_core_cli_drop);
+    if (launch_mode > 2 || !cli_plan)
+    {
+        display_error(/*cli=*/true, "Rust CLI argument parsing failed");
+        return 1;
+    }
+    if (launch_mode == 2)
+    {
+        if (const auto error = run_rust_cli(cli_plan.get(), nullptr))
+            display_error(/*cli=*/true, *error);
+        return 1;
+    }
 
-    const bool cli = parser.isSet("cli");
+    const bool cli = launch_mode == 1;
 
     if (!cli)
     {
+        cli_plan.reset();
         app.reset(); // Destroying the QCoreApplication before creating a QApplication is required
         app = std::make_unique<QApplication>(argc, argv);
     }
@@ -82,58 +156,27 @@ auto main(int argc, char *argv[]) -> int
 
     try
     {
-        if (!cao::init_logging(cao::Settings::state_directory()))
+        if (!cao::init_logging())
             throw std::runtime_error("Failed to initialize logging.");
-
-        auto settings = cao::load_settings();
 
         if (cli)
         {
-            const auto positional_args = parser.positionalArguments();
-            const auto profile_name    = positional_args.value(0);
-            const auto load_from_json  = parser.isSet("json");
-
-            if (profile_name.isEmpty())
+            const auto callbacks = CaoCoreGuiCallbacks{
+                .context        = nullptr,
+                .stop_requested = nullptr,
+                .files_counted  = nullptr,
+                .file_processed = nullptr,
+            };
+            if (const auto error = run_rust_cli(cli_plan.get(), &callbacks))
             {
-                const auto message = load_from_json ? "Profile JSON path is required when using --json"
-                                                    : "Profile name is required when using --cli";
-                throw std::runtime_error(message);
-            }
-
-            auto cli_settings = settings;
-            if (load_from_json)
-            {
-                const auto json_path           = std::filesystem::path(cao::to_u8string(profile_name));
-                cli_settings.current_profile() = cao::cli::load_profile_from_json(json_path);
-            }
-            else if (!cli_settings.set_current_profile(cao::to_u8string(profile_name)))
-            {
-                throw std::runtime_error("Profile not found: " + profile_name.toStdString());
-            }
-
-            if (positional_args.size() == 1)
-            {
-                cao::Manager manager;
-                manager.run_optimization(std::move(cli_settings), std::stop_token{}); // TODO: handle signals
-            }
-            else
-            {
-                for (qsizetype i = 1; i < positional_args.size(); ++i)
-                {
-                    const auto &mod_path = positional_args.at(i);
-                    auto mod_settings    = cli_settings;
-                    mod_settings.current_profile()
-                        = cao::cli::profile_for_mod_path(cli_settings.current_profile(),
-                                                         std::filesystem::path(cao::to_u8string(mod_path)));
-
-                    cao::Manager manager;
-                    manager.run_optimization(std::move(mod_settings), std::stop_token{});
-                }
+                display_error(/*cli=*/true, *error);
+                return 1;
             }
         }
         else
         {
-            auto window = cao::MainWindow{settings};
+            auto settings = cao::load_settings();
+            auto window   = cao::MainWindow{settings};
             window.show();
             return app->exec();
         }

@@ -7,13 +7,13 @@
 
 #include "plog/Severity.h"
 
-#include <btu/common/path.hpp>
-
 #include <QFile>
 #include <QMetaType>
 #include <QProgressDialog>
 #include <QTimer>
 #include <QWidget>
+
+#include <filesystem>
 
 class QCloseEvent;
 class QTextStream;
@@ -38,11 +38,11 @@ public:
         plog::Severity severity;
     };
 
-    explicit LogReader(btu::Path log_file_path);
+    explicit LogReader(std::filesystem::path log_file_path);
 
     [[nodiscard]] auto update() -> std::vector<LogEntry>;
 
-    [[nodiscard]] auto get_log_path() const noexcept -> btu::Path;
+    [[nodiscard]] auto get_log_path() const noexcept -> const std::filesystem::path &;
 
 private:
     void advance_to_last_read(QTextStream &log_stream);
@@ -53,7 +53,7 @@ private:
     QString current_file_first_line_;
     std::streampos log_read_pos_;
 
-    btu::Path log_file_path_;
+    std::filesystem::path log_file_path_;
 };
 
 class ProgressWindow final : public QWidget

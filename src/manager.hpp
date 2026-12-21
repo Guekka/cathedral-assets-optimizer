@@ -8,6 +8,8 @@
 
 #include <QObject>
 #include <QString>
+
+#include <filesystem>
 #include <thread>
 
 namespace cao {
@@ -21,16 +23,7 @@ public:
     void run_optimization(Settings settings, std::stop_token stop_token);
 
 private:
-    Settings settings_;
-    std::stop_token stop_token_;
-
-    void process_single_mod(const btu::Path &path);
-    void process_several_mods(const btu::Path &path);
-
-    void unpack_directory(const std::filesystem::path &directory_path) const;
-    void pack_directory(const std::filesystem::path &directory_path) const;
-
-    void emit_progress_rate_limited(const btu::Path &path);
+    void emit_progress_rate_limited(const std::filesystem::path &path);
     // TODO: would a mutex be better?
     std::atomic<std::chrono::steady_clock::time_point> last_emission_;
     std::atomic_uint32_t files_processed_since_last_emissions_;

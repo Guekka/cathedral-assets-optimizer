@@ -28,15 +28,16 @@ void AdvancedAnimationsModule::ui_to_settings(Settings &settings) const
     // We have basically nothing to do here. The only thing we need to do is to set the hkx_target
     // If we are here, we already know that the game is supported
 
-    auto &pfs = current_per_file_settings(settings);
+    auto pfs = current_per_file_settings(settings);
 
     pfs.hkx_target   = settings.current_profile().target_game;
     pfs.hkx_optimize = ui_->necessaryOpt->isChecked() ? OptimizeType::Normal : OptimizeType::None;
+    static_cast<void>(settings.replace_current_per_file_settings(pfs.pattern.text(), std::move(pfs)));
 }
 
-auto AdvancedAnimationsModule::is_supported_game(btu::Game game) const noexcept -> bool
+auto AdvancedAnimationsModule::is_supported_game(Game game) const noexcept -> bool
 {
-    return game == btu::Game::SSE || game == btu::Game::SLE;
+    return game == Game::SSE || game == Game::SLE;
 }
 
 auto AdvancedAnimationsModule::name() const noexcept -> QString

@@ -1,0 +1,28 @@
+[package]
+name = "bethutil"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+
+[lib]
+crate-type = ["rlib"]
+path = "src/common/lib.rs"
+
+[dependencies]
+ba2 = { git = "https://github.com/Guekka/bsa-rs", branch = "fix/lz4-destination-and-dds" }
+color-eyre = "0.6"
+dds = { version = "0.2.0", default-features = false }
+fast_image_resize = { version = "5.5", features = ["rayon"] }
+image = { version = "0.25", default-features = false, features = ["tga"] }
+nifly = "0.2.0"
+num-traits = "0.2"
+rayon = "1.12"
+texture-compressor = { version = "0.2.4", features = ["parallel"] }
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+
+[[test]]
+name = "legacy_fixtures"
+path = "tests/texture/legacy_fixtures.rs"
