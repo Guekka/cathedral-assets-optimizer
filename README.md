@@ -1,10 +1,16 @@
 # Cathedral Assets Optimizer
 
-Cathedral Assets Optimizer (CAO) optimizes and converts Bethesda game assets. The full Qt interface
-has been removed. The Rust executable keeps the existing CLI and includes a temporary native
-confirmation dialog that runs the current folder with the built-in default FNV profile.
-The former icon, stylesheets, translations, and Qt Designer forms remain as unused assets; the
-temporary dialog does not load them.
+Cathedral Assets Optimizer (CAO) is a desktop tool for processing files used by Bethesda game mods.
+It optimizes supported meshes, textures, and animations, and creates or extracts BSA archives. CAO is
+not a mod installer or a plugin-conversion tool.
+
+Launching without arguments opens the Slint desktop workflow. It lets you choose a task, input mod
+folders, target game, operations, ordered file rules, and reusable profiles; it shows separate file
+and processing previews before asking you to run the job. Processing changes files in place. The
+preview is not a backup.
+
+The existing command-line interface remains available with `--cli`; unused Qt UI resources and the
+old Windows/C++ coverage assets have been removed.
 
 ## Build
 
@@ -41,9 +47,7 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 
 ## Run CAO
 
-Launching without arguments opens a small confirmation dialog. Accepting runs the current working
-directory with the built-in default FNV profile. The dialog does not edit profiles or choose another
-folder. Use `--cli` on headless systems.
+Launching without arguments opens the desktop UI. Use `--cli` on headless systems.
 
 Use the command line for saved profiles, JSON profiles, and explicit mod paths.
 
@@ -73,9 +77,17 @@ process's current working directory, matching CAO's existing converter lookup be
 
 ## Credits
 
-- [Zilav](https://github.com/zilav), for assistance and [BSArch](https://github.com/TES5Edit/TES5Edit/tree/dev/Tools/BSArchive)
+- [Zilav](https://github.com/zilav), for assistance
+  and [BSArch](https://github.com/TES5Edit/TES5Edit/tree/dev/Tools/BSArchive)
 - [Ousnius](https://github.com/ousnius), for assistance and [nifly](https://github.com/ousnius/nifly)
 - Microsoft, for [DirectXTex](https://github.com/Microsoft/DirectXTex)
 - [Figment](figment), for [hkxcmd](https://github.com/figment/hkxcmd)
 - [Deorder](https://github.com/deorder/), for assistance and [Libbsarch](https://github.com/deorder/libbsarch)
-- [Feles Noctis](https://ko-fi.com/felesnoctis), [Hishy](https://www.nexusmods.com/skyrimspecialedition/users/3259968), [Alsa](https://github.com/alsa64), [Aerisarn](https://github.com/aerisarn), and many others, for testing and advice
+- [Feles Noctis](https://ko-fi.com/felesnoctis), [Hishy](https://www.nexusmods.com/skyrimspecialedition/users/3259968), [Alsa](https://github.com/alsa64), [Aerisarn](https://github.com/aerisarn),
+  and many others, for testing and advice
+
+## Licensing
+
+The CAO application and Rust source packages use GPL-3.0-only; see [LICENSE](LICENSE) and
+[NOTICE.md](NOTICE.md). Third-party license notices are generated for release bundles from the locked
+dependency graph; see [the build guide](docs/build.md).

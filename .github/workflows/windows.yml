@@ -1,4 +1,4 @@
-name: Windows CLI build
+name: Windows desktop build
 
 on:
   pull_request:
@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       package_only:
-        description: Package the Windows CLI without publishing it
+        description: Package the Windows desktop app without publishing it
         required: false
         type: boolean
         default: false
@@ -37,13 +37,27 @@ jobs:
       - name: Test workspace
         run: ctest --preset rust-tests
 
-      - name: Build CLI
+      - name: Build desktop app
         run: cargo build --locked --release --bin Cathedral_Assets_Optimizer
+
+      - name: Install cargo-about
+        run: cargo install cargo-about --version 0.9.0 --locked
+
+      - name: Generate third-party notices
+        run: cargo about generate --workspace --locked about.hbs --output-file target/THIRD_PARTY_NOTICES.html
+
+      - name: Prepare desktop build artifact
+        shell: pwsh
+        run: |
+          $dist = Join-Path $env:RUNNER_TEMP "cao-desktop-dist"
+          New-Item -ItemType Directory -Force -Path $dist | Out-Null
+          Copy-Item "target/release/Cathedral_Assets_Optimizer.exe" $dist
+          Copy-Item "target/THIRD_PARTY_NOTICES.html" $dist
 
       - uses: actions/upload-artifact@v4
         with:
-          name: cao-cli-windows-x64
-          path: target/release/Cathedral_Assets_Optimizer.exe
+          name: cao-desktop-windows-x64
+          path: ${{ runner.temp }}/cao-desktop-dist/*
           if-no-files-found: error
 
   release:
@@ -57,17 +71,19 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: cao-cli-windows-x64
-          path: ${{ runner.temp }}/cao-cli
+          name: cao-desktop-windows-x64
+          path: ${{ runner.temp }}/cao-desktop
 
-      - name: Package CLI release
+      - name: Package desktop release
         id: package
         shell: pwsh
         run: |
-          $bundle = Join-Path $env:RUNNER_TEMP "cao-cli-bundle"
+          $bundle = Join-Path $env:RUNNER_TEMP "cao-desktop-bundle"
           New-Item -ItemType Directory -Force -Path $bundle | Out-Null
-          Copy-Item (Join-Path $env:RUNNER_TEMP "cao-cli/Cathedral_Assets_Optimizer.exe") $bundle
+          Copy-Item (Join-Path $env:RUNNER_TEMP "cao-desktop/Cathedral_Assets_Optimizer.exe") $bundle
           Copy-Item "LICENSE" $bundle
+          Copy-Item "NOTICE.md" $bundle
+          Copy-Item (Join-Path $env:RUNNER_TEMP "cao-desktop/THIRD_PARTY_NOTICES.html") $bundle
           Copy-Item "README.md" $bundle
           New-Item -ItemType Directory -Force -Path (Join-Path $bundle "docs") | Out-Null
           Copy-Item "docs/user-guide.md" (Join-Path $bundle "docs")
@@ -86,7 +102,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: cao-cli-bundle
+          name: cao-desktop-bundle
           path: ${{ steps.package.outputs.bundle_zip }}
           if-no-files-found: error
 
@@ -106,7 +122,7 @@ jobs:
           }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Upload Windows CLI to Nexus Mods
+      - name: Upload Windows desktop app to Nexus Mods
         if: startsWith(github.ref, 'refs/tags/v')
         uses: Nexus-Mods/upload-action@98532f7670c27cbecc78fae03fa3e278147827e2
         with:
@@ -114,4 +130,4 @@ jobs:
           file_id: "734557"
           filename: ${{ steps.package.outputs.bundle_zip }}
           version: ${{ steps.package.outputs.nexus_version }}
-          display_name: "Cathedral Assets Optimizer ${{ steps.package.outputs.nexus_version }} (Windows CLI x64)"
+          display_name: "Cathedral Assets Optimizer ${{ steps.package.outputs.nexus_version }} (Windows desktop x64)"

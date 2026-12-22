@@ -1,0 +1,528 @@
+import { Button, CheckBox, ComboBox, LineEdit, ScrollView } from "std-widgets.slint";
+
+export struct ModFolderChoice {
+    path: string,
+    name: string,
+    selected: bool,
+}
+
+component WorkflowStep inherits Rectangle {
+    in property <string> number;
+    in property <string> label;
+    in property <bool> active: false;
+    height: 32px;
+    background: transparent;
+    HorizontalLayout {
+        spacing: 10px;
+        Rectangle {
+            width: 28px;
+            height: 28px;
+            border-radius: 14px;
+            background: active ? #f0ad4e : #263345;
+            Text {
+                text: number;
+                color: active ? #141821 : #b5c0ce;
+                font-size: 11px;
+                font-weight: 700;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+        Text {
+            text: label;
+            color: active ? #f3f5f8 : #9eacbd;
+            font-size: 12px;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component MainWindow inherits Window {
+    title: "Cathedral Assets Optimizer";
+    preferred-width: 1160px;
+    preferred-height: 980px;
+    min-width: 980px;
+    min-height: 820px;
+    background: #0c111a;
+
+    in-out property <string> input-folder: "";
+    in-out property <string> task: "Prepare assets";
+    in-out property <string> target-game: "Fallout: New Vegas";
+    in-out property <string> archive-operation: "None";
+    in-out property <string> profile-name: "FNV";
+    in-out property <string> profile-save-name: "FNV";
+    in-out property <bool> include-meshes: true;
+    in-out property <bool> include-textures: true;
+    in-out property <bool> include-animations: true;
+    in-out property <bool> compress-textures: false;
+    in-out property <bool> generate-mipmaps: true;
+    in-out property <bool> rename-texture-references: true;
+    in-out property <bool> optimize-mesh-data: false;
+    in-out property <bool> compress-archives: true;
+    in-out property <bool> make-dummy-plugins: true;
+    in-out property <bool> make-overrides: false;
+    in-out property <bool> several-mods: false;
+    in-out property <[ModFolderChoice]> mod-folder-options: [];
+    in-out property <bool> remove-packed-files: false;
+    in-out property <bool> busy: false;
+    in-out property <float> progress-fraction: 0.0;
+    in-out property <string> preview-summary: "Choose a mod folder to preview file handling.";
+    in-out property <string> preview-details: "File preview and processing preview are separate. A preview never changes files and is not a backup.";
+    in-out property <string> processing-summary: "Run a processing preview to see planned actions.";
+    in-out property <string> selected-rule-summary: "Select an example path to see why its rule wins.";
+    in-out property <[string]> example-paths: [];
+    in-out property <string> included-mods-summary: "Select one mod folder, or choose a parent folder containing several mods.";
+    in-out property <string> texture-resize-summary: "Resize: use profile defaults.";
+    in-out property <[string]> profile-rules: [];
+    in-out property <string> selected-rule: "";
+    in-out property <string> rule-kind: "Folder + extension";
+    in-out property <string> rule-folder: "";
+    in-out property <string> rule-extension: ".dds";
+    in-out property <string> rule-pattern: "";
+    in-out property <bool> rule-pack: true;
+    in-out property <bool> rule-optimize-meshes: false;
+    in-out property <bool> rule-optimize-textures: false;
+    in-out property <bool> rule-convert-animations: false;
+    in-out property <bool> rule-compress-textures: false;
+    in-out property <bool> rule-generate-mipmaps: true;
+    in-out property <bool> rule-rename-texture-references: true;
+    in-out property <bool> rule-optimize-mesh-data: false;
+    in-out property <string> rule-resize-summary: "Resize options are inherited from the default settings when the rule is created.";
+    in-out property <string> impact-summary: "No destructive effects selected.";
+    in-out property <string> status-message: "Ready";
+
+    property <[string]> tasks: ["Prepare assets", "Extract archive", "Create archive", "Custom"];
+    property <[string]> games: ["Morrowind", "Oblivion", "Fallout: New Vegas", "Skyrim LE", "Skyrim SE", "Fallout 4", "Starfield", "Custom"];
+    property <[string]> archive-operations: ["None", "Extract archives", "Create archive"];
+    in-out property <[string]> profiles: ["FNV", "SSE", "SLE", "FO4NG", "Starfield"];
+    property <[string]> rule-kinds: ["Folder + extension", "Glob", "Regular expression"];
+
+    callback choose-folder();
+    callback preview-job();
+    callback run-job();
+    callback save-profile();
+    callback delete-profile();
+    callback profile-changed(string);
+    callback task-changed(string);
+    callback target-changed(string);
+    callback archive-operation-changed(string);
+    callback remove-packed-files-changed(bool);
+    callback scope-changed(bool);
+    callback mod-folder-toggled(string);
+    callback example-selected(string);
+    callback add-rule();
+    callback rule-selected(string);
+    callback move-rule-up();
+    callback move-rule-down();
+    callback delete-rule();
+    callback save-rule-options();
+    callback configuration-changed();
+
+    Rectangle {
+        background: #0c111a;
+
+        ScrollView {
+            width: parent.width;
+            height: parent.height;
+            VerticalLayout {
+            padding: 28px;
+            spacing: 20px;
+
+            HorizontalLayout {
+                spacing: 16px;
+                alignment: center;
+
+                Rectangle {
+                    width: 48px;
+                    height: 48px;
+                    border-radius: 14px;
+                    background: #f0ad4e;
+                    Text {
+                        text: "CAO";
+                        color: #141821;
+                        font-size: 15px;
+                        font-weight: 800;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+
+                VerticalLayout {
+                    spacing: 3px;
+                    Text {
+                        text: "Cathedral Assets Optimizer";
+                        color: #f3f5f8;
+                        font-size: 27px;
+                        font-weight: 700;
+                    }
+                    Text {
+                        text: "Prepare Bethesda mod assets with a clear view of every change.";
+                        color: #a7b3c3;
+                        font-size: 14px;
+                    }
+                }
+
+                Rectangle { horizontal-stretch: 1; background: transparent; }
+
+                Text {
+                    text: "JOB SETUP";
+                    color: #f0ad4e;
+                    font-size: 12px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 20px;
+                alignment: start;
+
+                Rectangle {
+                    width: 230px;
+                    border-radius: 16px;
+                    background: #141c28;
+                    border-width: 1px;
+                    border-color: #263345;
+
+                    VerticalLayout {
+                        padding: 18px;
+                        spacing: 14px;
+                        Text { text: "YOUR WORKFLOW"; color: #7f91a7; font-size: 11px; font-weight: 700; }
+                        WorkflowStep { number: "01"; label: "Choose a task"; active: true; }
+                        WorkflowStep { number: "02"; label: "Select your files"; active: false; }
+                        WorkflowStep { number: "03"; label: "Review the plan"; active: false; }
+                        WorkflowStep { number: "04"; label: "Run and check results"; active: false; }
+                        Rectangle { vertical-stretch: 1; background: transparent; }
+                        Text {
+                            text: "CAO processes assets in place. Keep a backup of important mod files.";
+                            color: #a7b3c3;
+                            font-size: 12px;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    spacing: 16px;
+                    horizontal-stretch: 1;
+
+                    Rectangle {
+                        border-radius: 16px;
+                        background: #141c28;
+                        border-width: 1px;
+                        border-color: #263345;
+                        VerticalLayout {
+                            padding: 20px;
+                            spacing: 14px;
+                            Text { text: "1. Start with your goal"; color: #f3f5f8; font-size: 19px; font-weight: 700; }
+                            Text { text: "Choose a common task or use a saved profile as your starting point."; color: #a7b3c3; font-size: 13px; }
+                            HorizontalLayout {
+                                spacing: 10px;
+                                Text { text: "Task"; color: #d7dee8; vertical-alignment: center; width: 92px; }
+                                ComboBox {
+                                    model: root.tasks;
+                                    current-value <=> root.task;
+                                    enabled: !root.busy;
+                                    horizontal-stretch: 1;
+                                    selected(value) => { root.task-changed(value); root.configuration-changed(); }
+                            }
+                            }
+                            HorizontalLayout {
+                                spacing: 10px;
+                                Text { text: "Profile"; color: #d7dee8; vertical-alignment: center; width: 92px; }
+                                ComboBox {
+                                    model: root.profiles;
+                                    current-value <=> root.profile-name;
+                                    width: 180px;
+                                    enabled: !root.busy;
+                                    selected(value) => { root.profile-changed(value); root.configuration-changed(); }
+                                }
+                                LineEdit {
+                                    text <=> root.profile-save-name;
+                                    placeholder-text: "Profile name";
+                                    horizontal-stretch: 1;
+                                    enabled: !root.busy;
+                                }
+                                Button { text: "Save as"; enabled: !root.busy; clicked => { root.save-profile(); } }
+                                Button { text: "Delete"; enabled: !root.busy; clicked => { root.delete-profile(); } }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        border-radius: 16px;
+                        background: #141c28;
+                        border-width: 1px;
+                        border-color: #263345;
+                        VerticalLayout {
+                            padding: 20px;
+                            spacing: 14px;
+                            Text { text: "2. Choose input and target"; color: #f3f5f8; font-size: 19px; font-weight: 700; }
+                            Text { text: "Select one mod folder, or a parent folder and the mod folders inside it."; color: #a7b3c3; font-size: 13px; }
+                            HorizontalLayout {
+                                spacing: 10px;
+                                Text { text: "Input folder"; color: #d7dee8; vertical-alignment: center; width: 92px; }
+                                LineEdit {
+                                    text <=> root.input-folder;
+                                    horizontal-stretch: 1;
+                                    placeholder-text: "Choose a mod folder…";
+                                    enabled: !root.busy;
+                                    accepted(_) => { root.scope-changed(root.several-mods); root.configuration-changed(); }
+                                }
+                                Button { text: "Browse…"; enabled: !root.busy; clicked => { root.choose-folder(); } }
+                            }
+                            HorizontalLayout {
+                                spacing: 10px;
+                                CheckBox {
+                                    text: "This is a parent folder containing several mods";
+                                    checked <=> root.several-mods;
+                                    enabled: !root.busy;
+                                    toggled => { root.scope-changed(root.several-mods); root.configuration-changed(); }
+                                }
+                                Text { text: root.included-mods-summary; color: #7f91a7; vertical-alignment: center; wrap: word-wrap; horizontal-stretch: 1; }
+                            }
+                            if root.several-mods: Rectangle {
+                                height: 92px;
+                                border-radius: 8px;
+                                background: #0e1520;
+                                ScrollView {
+                                    width: parent.width;
+                                    height: parent.height;
+                                    VerticalLayout {
+                                        padding: 8px;
+                                        spacing: 4px;
+                                        for folder in root.mod-folder-options: CheckBox {
+                                            text: folder.name;
+                                            checked: folder.selected;
+                                            enabled: !root.busy;
+                                            toggled => { root.mod-folder-toggled(folder.path); root.configuration-changed(); }
+                                        }
+                                    }
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 10px;
+                                Text { text: "Target game"; color: #d7dee8; vertical-alignment: center; width: 92px; }
+                                ComboBox {
+                                    model: root.games;
+                                    current-value <=> root.target-game;
+                                    horizontal-stretch: 1;
+                                    enabled: !root.busy;
+                                    selected(value) => { root.target-changed(value); root.configuration-changed(); }
+                                }
+                                Text { text: "Included folders are shown in the preview."; color: #7f91a7; vertical-alignment: center; }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        border-radius: 16px;
+                        background: #141c28;
+                        border-width: 1px;
+                        border-color: #263345;
+                        VerticalLayout {
+                            padding: 20px;
+                            spacing: 13px;
+                            Text { text: "3. Choose operations"; color: #f3f5f8; font-size: 19px; font-weight: 700; }
+                            HorizontalLayout {
+                                spacing: 14px;
+                                CheckBox { text: "Optimize meshes"; checked <=> root.include-meshes; enabled: !root.busy; toggled => { root.configuration-changed(); } }
+                                CheckBox { text: "Optimize textures"; checked <=> root.include-textures; enabled: !root.busy; toggled => { root.configuration-changed(); } }
+                                CheckBox { text: "Convert animations"; checked <=> root.include-animations; enabled: !root.busy; toggled => { root.configuration-changed(); } }
+                            }
+                            HorizontalLayout {
+                                spacing: 10px;
+                                Text { text: "BSA archive"; color: #d7dee8; vertical-alignment: center; width: 92px; }
+                                ComboBox {
+                                    model: root.archive-operations;
+                                    current-value <=> root.archive-operation;
+                                    horizontal-stretch: 1;
+                                    enabled: !root.busy;
+                                    selected(value) => { root.archive-operation-changed(value); root.configuration-changed(); }
+                                }
+                                CheckBox {
+                                    text: "Remove loose files after packing";
+                                    checked <=> root.remove-packed-files;
+                                    enabled: !root.busy;
+                                    toggled => { root.remove-packed-files-changed(root.remove-packed-files); root.configuration-changed(); }
+                                }
+                            }
+                            Text {
+                                text: "Profile defaults below apply when no file rule matches; explicit file rules keep their own settings.";
+                                color: #7f91a7;
+                                font-size: 11px;
+                            }
+                            HorizontalLayout {
+                                spacing: 12px;
+                                CheckBox { text: "Compress textures"; checked <=> root.compress-textures; enabled: !root.busy; toggled => { root.configuration-changed(); } }
+                                CheckBox { text: "Generate mipmaps"; checked <=> root.generate-mipmaps; enabled: !root.busy; toggled => { root.configuration-changed(); } }
+                                CheckBox { text: "Rename TGA references"; checked <=> root.rename-texture-references; enabled: !root.busy; toggled => { root.configuration-changed(); } }
+                                CheckBox { text: "Optimize mesh data"; checked <=> root.optimize-mesh-data; enabled: !root.busy; toggled => { root.configuration-changed(); } }
+                            }
+                            HorizontalLayout {
+                                spacing: 12px;
+                                CheckBox { text: "Compress archives"; checked <=> root.compress-archives; enabled: !root.busy; toggled => { root.configuration-changed(); } }
+                                CheckBox { text: "Create dummy plugin"; checked <=> root.make-dummy-plugins; enabled: !root.busy; toggled => { root.configuration-changed(); } }
+                                CheckBox { text: "Create override markers"; checked <=> root.make-overrides; enabled: !root.busy; toggled => { root.configuration-changed(); } }
+                                Text { text: root.texture-resize-summary; color: #a7b3c3; vertical-alignment: center; horizontal-stretch: 1; }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        border-radius: 16px;
+                        background: #141c28;
+                        border-width: 1px;
+                        border-color: #263345;
+                        VerticalLayout {
+                            padding: 20px;
+                            spacing: 10px;
+                            Text { text: "4. File rules"; color: #f3f5f8; font-size: 19px; font-weight: 700; }
+                            Text {
+                                text: "The first matching rule wins. Each rule supplies full settings; unmatched files use the profile default.";
+                                color: #a7b3c3;
+                                font-size: 13px;
+                                wrap: word-wrap;
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                ComboBox { model: root.rule-kinds; current-value <=> root.rule-kind; width: 200px; enabled: !root.busy; }
+                                LineEdit { text <=> root.rule-folder; placeholder-text: "Folder (e.g. textures/landscape)"; horizontal-stretch: 1; enabled: !root.busy; }
+                                LineEdit { text <=> root.rule-extension; placeholder-text: "Extension (e.g. .dds)"; width: 130px; enabled: !root.busy; }
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                LineEdit { text <=> root.rule-pattern; placeholder-text: "Glob or regular-expression pattern"; horizontal-stretch: 1; enabled: !root.busy; }
+                                Button { text: "Add rule"; enabled: !root.busy; clicked => { root.add-rule(); } }
+                            }
+                            Text { text: "Folder + extension builds a CAO glob. Advanced types use the Pattern field."; color: #7f91a7; font-size: 11px; }
+                            Rectangle {
+                                height: 118px;
+                                border-radius: 8px;
+                                background: #0e1520;
+                                border-width: 1px;
+                                border-color: #263345;
+                                ScrollView {
+                                    VerticalLayout {
+                                        padding: 8px;
+                                        spacing: 4px;
+                                        for rule in root.profile-rules: Button {
+                                            text: rule;
+                                            enabled: !root.busy;
+                                            clicked => { root.rule-selected(rule); }
+                                        }
+                                    }
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Text {
+                                    text: root.selected-rule == "" ? "No rule selected" : "Selected: " + root.selected-rule;
+                                    color: #d7dee8;
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                }
+                                Button { text: "Move up"; enabled: !root.busy && root.selected-rule != ""; clicked => { root.move-rule-up(); } }
+                                Button { text: "Move down"; enabled: !root.busy && root.selected-rule != ""; clicked => { root.move-rule-down(); } }
+                                Button { text: "Remove"; enabled: !root.busy && root.selected-rule != ""; clicked => { root.delete-rule(); } }
+                            }
+                            Text { text: "Settings for selected rule (all settings replace the default; they do not merge)."; color: #a7b3c3; font-size: 12px; }
+                            HorizontalLayout {
+                                spacing: 10px;
+                                CheckBox { text: "Pack into BSA"; checked <=> root.rule-pack; enabled: !root.busy && root.selected-rule != ""; }
+                                CheckBox { text: "Optimize meshes"; checked <=> root.rule-optimize-meshes; enabled: !root.busy && root.selected-rule != ""; }
+                                CheckBox { text: "Optimize textures"; checked <=> root.rule-optimize-textures; enabled: !root.busy && root.selected-rule != ""; }
+                                CheckBox { text: "Convert animations"; checked <=> root.rule-convert-animations; enabled: !root.busy && root.selected-rule != ""; }
+                            }
+                            HorizontalLayout {
+                                spacing: 10px;
+                                CheckBox { text: "Compress textures"; checked <=> root.rule-compress-textures; enabled: !root.busy && root.selected-rule != ""; }
+                                CheckBox { text: "Generate mipmaps"; checked <=> root.rule-generate-mipmaps; enabled: !root.busy && root.selected-rule != ""; }
+                                CheckBox { text: "Rename TGA references"; checked <=> root.rule-rename-texture-references; enabled: !root.busy && root.selected-rule != ""; }
+                                CheckBox { text: "Optimize mesh data"; checked <=> root.rule-optimize-mesh-data; enabled: !root.busy && root.selected-rule != ""; }
+                                Button { text: "Save rule settings"; enabled: !root.busy && root.selected-rule != ""; clicked => { root.save-rule-options(); } }
+                            }
+                            Text { text: root.rule-resize-summary; color: #7f91a7; font-size: 11px; wrap: word-wrap; }
+                            Text { text: "Default settings are always used when no rule matches."; color: #f0c27b; font-size: 12px; }
+                        }
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 16px;
+                alignment: start;
+
+                Rectangle {
+                    horizontal-stretch: 1;
+                    border-radius: 16px;
+                    background: #141c28;
+                    border-width: 1px;
+                    border-color: #263345;
+                    VerticalLayout {
+                        padding: 20px;
+                        spacing: 10px;
+                        Text { text: "File preview"; color: #f3f5f8; font-size: 17px; font-weight: 700; }
+                        Text { text: "Which settings apply to these files?"; color: #a7b3c3; font-size: 13px; }
+                        Text { text: root.preview-summary; color: #d7dee8; font-size: 13px; wrap: word-wrap; }
+                        for example in root.example-paths: Button {
+                            text: example;
+                            clicked => { root.example-selected(example); }
+                        }
+                        Text { text: root.selected-rule-summary; color: #f0c27b; font-size: 12px; wrap: word-wrap; }
+                        Rectangle { height: 1px; background: #263345; }
+                        Text { text: root.preview-details; color: #9eacbd; font-size: 12px; wrap: word-wrap; }
+                    }
+                }
+
+                Rectangle {
+                    horizontal-stretch: 1;
+                    border-radius: 16px;
+                    background: #141c28;
+                    border-width: 1px;
+                    border-color: #263345;
+                    VerticalLayout {
+                        padding: 20px;
+                        spacing: 10px;
+                        Text { text: "Processing preview"; color: #f3f5f8; font-size: 17px; font-weight: 700; }
+                        Text { text: "What CAO plans to change, create, skip, or remove."; color: #a7b3c3; font-size: 13px; }
+                        Text { text: root.processing-summary; color: #d7dee8; font-size: 12px; wrap: word-wrap; }
+                        Text { text: root.impact-summary; color: #f0c27b; font-size: 13px; wrap: word-wrap; }
+                        Rectangle { height: 1px; background: #263345; }
+                        Text {
+                            text: "Previewing never writes files. It is not a backup.";
+                            color: #c8d1dd;
+                            font-size: 12px;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                height: 7px;
+                border-radius: 4px;
+                background: #263345;
+                Rectangle {
+                    width: root.progress-fraction * parent.width;
+                    height: parent.height;
+                    border-radius: 4px;
+                    background: #f0ad4e;
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 12px;
+                alignment: center;
+                Text { text: root.status-message; color: #a7b3c3; vertical-alignment: center; horizontal-stretch: 1; }
+                Button { text: "Preview job"; enabled: !root.busy; clicked => { root.preview-job(); } }
+                Button {
+                    text: root.busy ? "Working…" : "Run job";
+                    enabled: !root.busy;
+                    clicked => { root.run-job(); }
+                }
+            }
+            }
+        }
+    }
+}

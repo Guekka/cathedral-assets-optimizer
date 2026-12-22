@@ -1,0 +1,15 @@
+accepted = [
+    "GPL-3.0-only",
+    "GPL-3.0-or-later",
+    "Apache-2.0",
+    "MIT",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "0BSD",
+    "BSL-1.0",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+    "NCSA",
+    "zlib-acknowledgement",
+]

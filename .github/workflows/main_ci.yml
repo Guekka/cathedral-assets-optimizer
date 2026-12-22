@@ -5,6 +5,8 @@ on:
     branches: [main, dev]
     paths:
       - "**/*.rs"
+      - "**/*.slint"
+      - "**/build.rs"
       - "**/Cargo.toml"
       - "**/Cargo.lock"
       - "**/*.7z"
@@ -12,11 +14,19 @@ on:
       - "**/CMakePresets.json"
       - "flake.lock"
       - "flake.nix"
+      - "about.toml"
+      - "about.hbs"
+      - "LICENSE"
+      - "NOTICE.md"
+      - "README.md"
+      - "docs/**"
       - ".github/workflows/main_ci.yml"
   push:
     branches: [main, dev]
     paths:
       - "**/*.rs"
+      - "**/*.slint"
+      - "**/build.rs"
       - "**/Cargo.toml"
       - "**/Cargo.lock"
       - "**/*.7z"
@@ -24,6 +34,12 @@ on:
       - "**/CMakePresets.json"
       - "flake.lock"
       - "flake.nix"
+      - "about.toml"
+      - "about.hbs"
+      - "LICENSE"
+      - "NOTICE.md"
+      - "README.md"
+      - "docs/**"
       - ".github/workflows/main_ci.yml"
     tags-ignore: ["*"]
   workflow_dispatch:
@@ -34,32 +50,85 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: cachix/install-nix-action@v32.1.0
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          github_access_token: ${{ secrets.GITHUB_TOKEN }}
+          components: clippy, rustfmt
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            binutils \
+            build-essential \
+            cmake \
+            ninja-build \
+            pkg-config \
+            libfontconfig1-dev \
+            libfreetype6-dev \
+            libgl1-mesa-dev \
+            libwayland-dev \
+            libx11-dev \
+            libxcb1-dev \
+            libxcursor-dev \
+            libxi-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libxrandr-dev \
+            zlib1g-dev \
+            xvfb
 
       - name: Check formatting
-        shell: "nix develop -c bash -e {0}"
         run: cargo fmt --all -- --check
 
       - name: Lint
-        shell: "nix develop -c bash -e {0}"
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
       - name: Configure Rust fixture tests
-        shell: "nix develop -c bash -e {0}"
         run: cmake --preset rust-tests
 
       - name: Test workspace
-        shell: "nix develop -c bash -e {0}"
         run: ctest --preset rust-tests
 
-      - name: Build CLI
-        shell: "nix develop -c bash -e {0}"
+      - name: Install cargo-about
+        run: cargo install cargo-about --version 0.9.0 --locked
+
+      - name: Generate third-party notices
+        run: |
+          mkdir -p target
+          cargo about generate --workspace --locked about.hbs --output-file target/THIRD_PARTY_NOTICES.html
+
+      - name: Build desktop app
         run: cargo build --locked --release --bin Cathedral_Assets_Optimizer
+
+      - name: Verify Linux binary has no Nix runtime paths
+        run: |
+          if readelf -d target/release/Cathedral_Assets_Optimizer | grep -F "/nix/store"; then
+            echo "Linux release binary must not depend on Nix-store paths." >&2
+            exit 1
+          fi
+
+      - name: Smoke-test desktop startup under Xvfb
+        run: |
+          status=0
+          env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET -u LD_LIBRARY_PATH \
+            timeout 8s xvfb-run -a -s "-screen 0 1280x1200x24" \
+            cargo run --locked --release --bin Cathedral_Assets_Optimizer || status=$?
+          if [ "$status" -ne 124 ]; then
+            exit "$status"
+          fi
+
+      - name: Package Linux desktop bundle
+        run: |
+          bundle=target/cao-desktop-bundle
+          mkdir -p "$bundle/docs"
+          cp target/release/Cathedral_Assets_Optimizer "$bundle/"
+          cp LICENSE NOTICE.md README.md "$bundle/"
+          cp target/THIRD_PARTY_NOTICES.html "$bundle/"
+          cp docs/user-guide.md docs/patterns.md docs/porting-skyrim-le-to-sse.md "$bundle/docs/"
+          tar -C "$bundle" -czf target/Cathedral_Assets_Optimizer-linux-x64.tar.gz .
 
       - uses: actions/upload-artifact@v4
         with:
-          name: cao-cli-linux-x64
-          path: target/release/Cathedral_Assets_Optimizer
+          name: cao-desktop-linux-x64
+          path: target/Cathedral_Assets_Optimizer-linux-x64.tar.gz
           if-no-files-found: error

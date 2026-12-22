@@ -17,6 +17,7 @@
       default = pkgs.mkShell {
         nativeBuildInputs = with pkgs; [
           cargo
+          cargo-about
           clippy
           cmake
           gcc
@@ -25,8 +26,22 @@
           rustc
           rustfmt
         ];
-        buildInputs = [pkgs.zlib];
+        buildInputs = with pkgs; [
+          zlib
+          fontconfig
+          libGL
+          libxkbcommon
+          wayland
+          libx11
+          libxcursor
+          libxi
+          libxrandr
+          libxcb
+        ];
         RUST_SRC_PATH = "${pkgs.rustPlatform.rustLibSrc}";
+        shellHook = ''
+          export LD_LIBRARY_PATH="${pkgs.lib.makeLibraryPath [pkgs.libxkbcommon]}:''${LD_LIBRARY_PATH:-}"
+        '';
       };
     });
   };

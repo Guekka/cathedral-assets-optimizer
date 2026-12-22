@@ -1,3 +1,40 @@
+[package]
+name = "cao_core"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "GPL-3.0-only"
+
 [workspace]
-members = ["rust/bethutil", "rust/cao_core"]
+members = ["crates/bethutil"]
+default-members = [".", "crates/bethutil"]
 resolver = "3"
+
+[[bin]]
+name = "Cathedral_Assets_Optimizer"
+path = "src/main.rs"
+
+[dependencies]
+bethutil = { path = "crates/bethutil" }
+libc = "0.2"
+regex = "1.11"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tinyfiledialogs = "3.9.1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+slint = { version = "1.16.1", default-features = false, features = [
+    "accessibility",
+    "backend-winit",
+    "compat-1-2",
+    "renderer-winit-software",
+] }
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+slint = "1.16.1"
+
+[build-dependencies]
+slint-build = "1.16.1"
+
+[dev-dependencies]
+nifly = "0.2.0"
