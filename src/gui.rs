@@ -373,6 +373,29 @@ fn rule_impact_summary(preview: &manager::JobPreview, selected: Option<usize>) -
     summary
 }
 
+fn update_preview_windows(
+    main_window: &MainWindow,
+    workflow_window: &WorkflowWindow,
+    preview: &manager::JobPreview,
+) {
+    let impact = rule_impact_summary(preview, selected_rule_index(main_window));
+    main_window.set_rule_impact_summary(impact.clone().into());
+    workflow_window.set_preview_summary(preview.file_summary().into());
+    workflow_window.set_preview_details(preview.file_details().into());
+    workflow_window.set_processing_summary(preview.processing_summary().into());
+    workflow_window.set_impact_summary(preview.impact_summary().into());
+    workflow_window.set_rule_impact_summary(impact.into());
+    workflow_window.set_example_paths(ModelRc::new(VecModel::from(
+        preview
+            .example_paths()
+            .into_iter()
+            .map(SharedString::from)
+            .collect::<Vec<_>>(),
+    )));
+    workflow_window
+        .set_selected_rule_summary("Select an example path to see why its rule wins.".into());
+}
+
 fn selected_rule_index(window: &MainWindow) -> Option<usize> {
     let label = window.get_selected_rule().to_string();
     if label.is_empty() {
@@ -508,7 +531,6 @@ fn activate_gui_mode(window: &MainWindow, label: &str) -> Result<(), String> {
     };
     if selected != current {
         window.set_profile_name(selected.as_str().into());
-        window.set_profile_save_name(selected.as_str().into());
         apply_profile_defaults(window, &selected)?;
         refresh_rules(window)?;
     }
@@ -805,7 +827,6 @@ fn apply_profile_defaults(window: &MainWindow, name: &str) -> Result<(), String>
         .into(),
     );
     window.set_remove_packed_files(defaults.operations.remove_packed_files);
-    window.set_profile_save_name(name.into());
     Ok(())
 }
 
@@ -1043,7 +1064,12 @@ fn toggle_mod_folder(window: &MainWindow, path: &str) {
     update_scope_summary(window);
 }
 
-fn launch_preview(window: &MainWindow, sender: &Sender<UiEvent>) {
+fn launch_preview(
+    window: &MainWindow,
+    workflow_window: &WorkflowWindow,
+    sender: &Sender<UiEvent>,
+    show_workflow_window: bool,
+) {
     let job = match make_job(window) {
         Ok(job) => job,
         Err(error) => {
@@ -1061,8 +1087,14 @@ fn launch_preview(window: &MainWindow, sender: &Sender<UiEvent>) {
     let input_paths = job.scope.folders();
     window.set_included_mods_summary(job.scope.summary().into());
     window.set_busy(true);
-    window.set_progress_fraction(0.0);
-    window.set_status_message(format!("Building the {} preview…", task_label(job.task)).into());
+    window.set_status_message("Building the preview…".into());
+    workflow_window.set_busy(true);
+    workflow_window.set_progress_fraction(0.0);
+    workflow_window
+        .set_status_message(format!("Building the {} preview…", task_label(job.task)).into());
+    if show_workflow_window {
+        let _ = workflow_window.show();
+    }
     let sender = sender.clone();
     thread::spawn(move || {
         let result = manager::preview_job(&input_paths, &runtime_profile);
@@ -1070,21 +1102,27 @@ fn launch_preview(window: &MainWindow, sender: &Sender<UiEvent>) {
     });
 }
 
-fn schedule_preview(timer: &Timer, window: slint::Weak<MainWindow>, sender: Sender<UiEvent>) {
+fn schedule_preview(
+    timer: &Timer,
+    window: slint::Weak<MainWindow>,
+    workflow_window: slint::Weak<WorkflowWindow>,
+    sender: Sender<UiEvent>,
+) {
     timer.start(
         TimerMode::SingleShot,
         Duration::from_millis(350),
         move || {
             if let Some(window) = window.upgrade()
+                && let Some(workflow_window) = workflow_window.upgrade()
                 && !window.get_busy()
             {
-                launch_preview(&window, &sender);
+                launch_preview(&window, &workflow_window, &sender, false);
             }
         },
     );
 }
 
-fn launch_run(window: &MainWindow, sender: &Sender<UiEvent>) {
+fn launch_run(window: &MainWindow, workflow_window: &WorkflowWindow, sender: &Sender<UiEvent>) {
     let job = match make_job(window) {
         Ok(job) => job,
         Err(error) => {
@@ -1113,9 +1151,13 @@ fn launch_run(window: &MainWindow, sender: &Sender<UiEvent>) {
     let input_paths = job.scope.folders();
     window.set_included_mods_summary(job.scope.summary().into());
     window.set_busy(true);
-    window.set_progress_fraction(0.0);
     window.set_status_message(format!("Building a final {} preview…", task_label(job.task)).into());
-    window.set_processing_summary("Checking the final processing plan before confirmation…".into());
+    workflow_window.set_busy(true);
+    workflow_window.set_progress_fraction(0.0);
+    workflow_window
+        .set_processing_summary("Checking the final processing plan before confirmation…".into());
+    workflow_window.set_status_message("Reviewing the final run plan…".into());
+    let _ = workflow_window.show();
     let sender = sender.clone();
     thread::spawn(move || {
         let result = manager::preview_job(&input_paths, &runtime_profile);
@@ -1128,12 +1170,12 @@ fn launch_run(window: &MainWindow, sender: &Sender<UiEvent>) {
     });
 }
 
-fn save_profile(window: &MainWindow) {
+fn save_profile(window: &MainWindow, profile_manager: &ProfileManagerWindow) {
     if let Err(error) = save_selected_rule_options(window) {
         window.set_status_message(error.into());
         return;
     }
-    let target_label = window.get_target_game().to_string();
+    let target_label = profile_manager.get_target_game().to_string();
     let target_game = match game_from_label(&target_label) {
         Some(game) => game,
         None => {
@@ -1148,7 +1190,7 @@ fn save_profile(window: &MainWindow) {
             return;
         }
     };
-    let new_name = window.get_profile_save_name().to_string();
+    let new_name = profile_manager.get_profile_save_name().to_string();
     match profile::save_profile_for_job(
         &new_name,
         window.get_profile_name().as_str(),
@@ -1160,7 +1202,10 @@ fn save_profile(window: &MainWindow) {
         Ok(names) => {
             set_profile_names(window, names);
             window.set_profile_name(new_name.clone().into());
-            window.set_profile_save_name(new_name.into());
+            window.set_target_game(game_label(target_game).into());
+            profile_manager.set_current_profile(new_name.clone().into());
+            profile_manager.set_profile_save_name(new_name.into());
+            profile_manager.set_target_game(game_label(target_game).into());
             window.set_selected_rule("".into());
             if let Err(error) = refresh_rules(window) {
                 window.set_status_message(error.into());
@@ -1182,7 +1227,7 @@ fn save_profile(window: &MainWindow) {
     }
 }
 
-fn delete_profile(window: &MainWindow) {
+fn delete_profile(window: &MainWindow, profile_manager: &ProfileManagerWindow) {
     let name = window.get_profile_name().to_string();
     if message_box_yes_no(
         "Delete CAO profile",
@@ -1202,7 +1247,6 @@ fn delete_profile(window: &MainWindow) {
                     return;
                 }
                 window.set_profile_name(first.as_str().into());
-                window.set_profile_save_name(first.as_str().into());
                 if let Err(error) = apply_profile_defaults(window, first) {
                     window.set_status_message(error.into());
                     return;
@@ -1219,6 +1263,9 @@ fn delete_profile(window: &MainWindow) {
                     window.set_status_message(error.into());
                     return;
                 }
+                profile_manager.set_current_profile(first.as_str().into());
+                profile_manager.set_profile_save_name(first.as_str().into());
+                profile_manager.set_target_game(window.get_target_game());
             }
             window.set_status_message(format!("Profile '{name}' deleted.").into());
         }
@@ -1268,7 +1315,10 @@ fn open_local_path(path: &Path) -> Result<(), String> {
         .map_err(|error| format!("Failed to open {}: {error}", path.display()))
 }
 
-fn import_profile(window: &MainWindow) -> Result<(), String> {
+fn import_profile(
+    window: &MainWindow,
+    profile_manager: &ProfileManagerWindow,
+) -> Result<(), String> {
     let Some(path) = tinyfiledialogs::open_file_dialog(
         "Import CAO profile",
         "",
@@ -1281,11 +1331,13 @@ fn import_profile(window: &MainWindow) -> Result<(), String> {
         .ok_or_else(|| "Unsupported GUI mode.".to_owned())?;
     set_profile_names(window, gui_profiles_for_mode(mode)?);
     window.set_profile_name(name.as_str().into());
-    window.set_profile_save_name(name.as_str().into());
     apply_profile_defaults(window, &name)?;
     refresh_rules(window)?;
     show_selected_rule(window, DEFAULT_RULE_CONTEXT)?;
     reset_selected_rule_preference(window)?;
+    profile_manager.set_current_profile(name.as_str().into());
+    profile_manager.set_profile_save_name(name.as_str().into());
+    profile_manager.set_target_game(window.get_target_game());
     window.set_status_message(format!("Imported profile '{name}'.").into());
     Ok(())
 }
@@ -1340,49 +1392,46 @@ fn task_changed(window: &MainWindow, label: &str) {
 
 fn handle_events(
     window: &slint::Weak<MainWindow>,
+    profile_manager: &ProfileManagerWindow,
+    workflow_window: &WorkflowWindow,
     receiver: &Receiver<UiEvent>,
     sender: &Sender<UiEvent>,
     current_preview: &Rc<RefCell<Option<manager::JobPreview>>>,
     live_report: &Rc<RefCell<manager::RunReport>>,
 ) {
+    if let Some(window) = window.upgrade() {
+        profile_manager.set_busy(window.get_busy());
+    }
     for event in receiver.try_iter() {
         let Some(window) = window.upgrade() else {
             return;
         };
         match event {
             UiEvent::PreviewFinished(Ok(preview)) => {
-                window.set_preview_summary(preview.file_summary().into());
-                window.set_preview_details(preview.file_details().into());
-                window.set_processing_summary(preview.processing_summary().into());
-                window.set_impact_summary(preview.impact_summary().into());
-                window.set_rule_impact_summary(
-                    rule_impact_summary(&preview, selected_rule_index(&window)).into(),
-                );
-                window.set_example_paths(slint::ModelRc::new(slint::VecModel::from(
-                    preview
-                        .example_paths()
-                        .into_iter()
-                        .map(SharedString::from)
-                        .collect::<Vec<_>>(),
-                )));
-                window.set_selected_rule_summary(
-                    "Select an example path to see why its rule wins.".into(),
-                );
+                update_preview_windows(&window, workflow_window, &preview);
                 *current_preview.borrow_mut() = Some(preview);
                 window.set_busy(false);
+                workflow_window.set_busy(false);
                 window.set_status_message("Preview updated from CAO's processing rules.".into());
+                workflow_window
+                    .set_status_message("Preview updated from CAO's processing rules.".into());
             }
             UiEvent::PreviewFinished(Err(error)) => {
-                window.set_processing_summary(format!("Preview failed: {error}").into());
+                workflow_window.set_processing_summary(format!("Preview failed: {error}").into());
+                workflow_window.set_status_message("Preview failed; no files were changed.".into());
+                workflow_window.set_busy(false);
                 window.set_busy(false);
                 window.set_status_message("Preview failed; no files were changed.".into());
             }
             UiEvent::RunPreviewReady {
                 result: Err(error), ..
             } => {
-                window.set_processing_summary(format!("Run was not started: {error}").into());
+                workflow_window
+                    .set_processing_summary(format!("Run was not started: {error}").into());
+                workflow_window
+                    .set_status_message("Final preview failed; no files were changed.".into());
+                workflow_window.set_busy(false);
                 window.set_busy(false);
-                window.set_progress_fraction(0.0);
                 window.set_status_message("Final preview failed; no files were changed.".into());
             }
             UiEvent::RunPreviewReady {
@@ -1391,24 +1440,11 @@ fn handle_events(
                 input_paths,
                 runtime_profile,
             } => {
-                window.set_preview_summary(preview.file_summary().into());
-                window.set_preview_details(preview.file_details().into());
-                window.set_processing_summary(preview.processing_summary().into());
-                window.set_impact_summary(preview.impact_summary().into());
-                window.set_rule_impact_summary(
-                    rule_impact_summary(&preview, selected_rule_index(&window)).into(),
-                );
-                window.set_example_paths(slint::ModelRc::new(slint::VecModel::from(
-                    preview
-                        .example_paths()
-                        .into_iter()
-                        .map(SharedString::from)
-                        .collect::<Vec<_>>(),
-                )));
-                window.set_selected_rule_summary(
-                    "Select an example path to see why its rule wins.".into(),
-                );
+                update_preview_windows(&window, workflow_window, &preview);
                 *current_preview.borrow_mut() = Some(preview.clone());
+                workflow_window.set_busy(false);
+                workflow_window
+                    .set_status_message("Review the final plan before processing.".into());
 
                 let operations = job
                     .operations
@@ -1450,16 +1486,21 @@ fn handle_events(
                 ) != YesNo::Yes
                 {
                     window.set_busy(false);
-                    window.set_progress_fraction(0.0);
                     window
+                        .set_status_message("Run canceled. The preview is still available.".into());
+                    workflow_window.set_busy(false);
+                    workflow_window.set_progress_fraction(0.0);
+                    workflow_window
                         .set_status_message("Run canceled. The preview is still available.".into());
                     continue;
                 }
 
-                window.set_progress_fraction(0.0);
-                window.set_processing_summary(
+                workflow_window.set_progress_fraction(0.0);
+                workflow_window.set_processing_summary(
                     "Processing: 0 completed · 0 skipped · 0 failed".into(),
                 );
+                workflow_window.set_busy(true);
+                workflow_window.set_status_message("Processing…".into());
                 let sender = sender.clone();
                 thread::spawn(move || {
                     let result = manager::run_job(&input_paths, runtime_profile, |event| {
@@ -1470,14 +1511,15 @@ fn handle_events(
             }
             UiEvent::RunProgress(event) => match event {
                 manager::RunEvent::StageChanged { mod_path, stage } => {
-                    window.set_progress_fraction(if stage == manager::RunStage::Finished {
+                    let fraction = if stage == manager::RunStage::Finished {
                         1.0
                     } else {
                         0.0
-                    });
-                    window.set_status_message(
-                        format!("{} — {mod_path}", run_stage_label(stage)).into(),
-                    );
+                    };
+                    workflow_window.set_progress_fraction(fraction);
+                    let message = format!("{} — {mod_path}", run_stage_label(stage));
+                    workflow_window.set_status_message(message.clone().into());
+                    window.set_status_message(message.into());
                 }
                 manager::RunEvent::Progress {
                     stage,
@@ -1492,7 +1534,7 @@ fn handle_events(
                         } else {
                             (current as f32 / total as f32).clamp(0.0, 1.0)
                         };
-                        window.set_progress_fraction(fraction);
+                        workflow_window.set_progress_fraction(fraction);
                     }
                     let progress = total.map_or_else(
                         || format!("{} · item {current}", run_stage_label(stage)),
@@ -1500,20 +1542,20 @@ fn handle_events(
                     );
                     let message =
                         path.map_or(progress.clone(), |path| format!("{progress} — {path}"));
+                    workflow_window.set_status_message(message.clone().into());
                     window.set_status_message(message.into());
                 }
                 manager::RunEvent::ItemFinished(outcome) => {
                     live_report.borrow_mut().record(&outcome);
-                    window.set_processing_summary(live_report.borrow().summary().into());
+                    workflow_window.set_processing_summary(live_report.borrow().summary().into());
                     if outcome.status == manager::WorkStatus::Failed {
-                        window.set_status_message(
-                            format!(
-                                "Failed: {} — {}",
-                                outcome.path,
-                                outcome.message.unwrap_or_default()
-                            )
-                            .into(),
+                        let message = format!(
+                            "Failed: {} — {}",
+                            outcome.path,
+                            outcome.message.unwrap_or_default()
                         );
+                        workflow_window.set_status_message(message.clone().into());
+                        window.set_status_message(message.into());
                     }
                 }
                 manager::RunEvent::BatchOutcome {
@@ -1524,25 +1566,34 @@ fn handle_events(
                     ..
                 } => {
                     live_report.borrow_mut().record_batch(status, count);
-                    window.set_processing_summary(live_report.borrow().summary().into());
-                    window.set_status_message(format!("{message} — {path}").into());
+                    workflow_window.set_processing_summary(live_report.borrow().summary().into());
+                    workflow_window.set_status_message(format!("{message} — {path}").into());
+                    window.set_status_message(message.into());
                 }
             },
             UiEvent::RunFinished(Ok(report)) => {
                 *live_report.borrow_mut() = report.clone();
-                window.set_progress_fraction(1.0);
-                window.set_processing_summary(run_report_details(&report).into());
+                workflow_window.set_progress_fraction(1.0);
+                workflow_window.set_processing_summary(run_report_details(&report).into());
+                workflow_window.set_busy(false);
                 window.set_busy(false);
                 window.set_status_message(if report.failed == 0 {
-                    "Processing finished. Review the counts below.".into()
+                    "Processing finished. Review the progress window for counts.".into()
                 } else {
-                    "Processing finished with failures. See the failure list below.".into()
+                    "Processing finished with failures. Check the progress window.".into()
+                });
+                workflow_window.set_status_message(if report.failed == 0 {
+                    "Processing finished.".into()
+                } else {
+                    "Processing finished with failures.".into()
                 });
             }
             UiEvent::RunFinished(Err(error)) => {
-                window.set_progress_fraction(0.0);
+                workflow_window.set_progress_fraction(0.0);
                 window.set_busy(false);
-                window.set_processing_summary(format!("Run failed: {error}").into());
+                workflow_window.set_processing_summary(format!("Run failed: {error}").into());
+                workflow_window.set_busy(false);
+                workflow_window.set_status_message("Processing failed.".into());
                 window.set_status_message(
                     "Processing failed. No further folders were started.".into(),
                 );
@@ -1569,9 +1620,12 @@ pub(super) fn run() -> Result<(), String> {
     };
 
     let window = MainWindow::new().map_err(|error| error.to_string())?;
+    let profile_manager = ProfileManagerWindow::new().map_err(|error| error.to_string())?;
+    let workflow_window = WorkflowWindow::new().map_err(|error| error.to_string())?;
+    let profile_manager_weak = profile_manager.as_weak();
+    let workflow_weak = workflow_window.as_weak();
     set_profile_names(&window, profile_names);
     window.set_profile_name(initial_profile.as_str().into());
-    window.set_profile_save_name(initial_profile.as_str().into());
     window.set_gui_mode(gui_mode_label(mode).into());
     window.set_remember_gui_mode(preferences.remember_mode);
     window.set_dark_theme(gui_theme_is_dark(preferences.theme));
@@ -1579,9 +1633,22 @@ pub(super) fn run() -> Result<(), String> {
         .global::<CAOTheme>()
         .set_dark(gui_theme_is_dark(preferences.theme));
     window.global::<CAOTheme>().invoke_apply();
+    profile_manager.set_current_profile(initial_profile.as_str().into());
+    profile_manager.set_profile_save_name(initial_profile.as_str().into());
+    profile_manager.set_dark_theme(gui_theme_is_dark(preferences.theme));
+    profile_manager
+        .global::<CAOTheme>()
+        .set_dark(gui_theme_is_dark(preferences.theme));
+    profile_manager.global::<CAOTheme>().invoke_apply();
+    workflow_window.set_dark_theme(gui_theme_is_dark(preferences.theme));
+    workflow_window
+        .global::<CAOTheme>()
+        .set_dark(gui_theme_is_dark(preferences.theme));
+    workflow_window.global::<CAOTheme>().invoke_apply();
     window.set_active_tab("bsa".into());
     apply_profile_defaults(&window, &initial_profile)?;
     refresh_rules(&window)?;
+    profile_manager.set_target_game(window.get_target_game());
     if mode == GuiMode::Advanced {
         restore_rule_context(&window, &preferences.selected_pattern)?;
     } else {
@@ -1597,26 +1664,36 @@ pub(super) fn run() -> Result<(), String> {
     let live_report = Rc::new(RefCell::new(manager::RunReport::default()));
     let timer_report = live_report.clone();
     let timer_sender = sender.clone();
+    let timer_workflow = workflow_weak.clone();
+    let timer_profile_manager = profile_manager_weak.clone();
     let timer = Timer::default();
     timer.start(TimerMode::Repeated, Duration::from_millis(100), move || {
-        handle_events(
-            &weak_window,
-            &receiver,
-            &timer_sender,
-            &timer_preview,
-            &timer_report,
-        );
+        if let (Some(profile_manager), Some(workflow_window)) =
+            (timer_profile_manager.upgrade(), timer_workflow.upgrade())
+        {
+            handle_events(
+                &weak_window,
+                &profile_manager,
+                &workflow_window,
+                &receiver,
+                &timer_sender,
+                &timer_preview,
+                &timer_report,
+            );
+        }
     });
 
     let preview_debounce = Rc::new(Timer::default());
     let configuration_window = window.as_weak();
     let configuration_timer = preview_debounce.clone();
     let configuration_sender = sender.clone();
+    let configuration_workflow = workflow_weak.clone();
     window.on_configuration_changed(move || {
         if let Some(window) = configuration_window.upgrade() {
             schedule_preview(
                 &configuration_timer,
                 window.as_weak(),
+                configuration_workflow.clone(),
                 configuration_sender.clone(),
             );
         }
@@ -1625,73 +1702,215 @@ pub(super) fn run() -> Result<(), String> {
     let browse_window = window.as_weak();
     let browse_timer = preview_debounce.clone();
     let browse_sender = sender.clone();
+    let browse_workflow = workflow_weak.clone();
     window.on_choose_folder(move || {
         if let Some(window) = browse_window.upgrade() {
             choose_folder(&window);
-            schedule_preview(&browse_timer, window.as_weak(), browse_sender.clone());
+            schedule_preview(
+                &browse_timer,
+                window.as_weak(),
+                browse_workflow.clone(),
+                browse_sender.clone(),
+            );
         }
     });
 
     let preview_window = window.as_weak();
     let preview_sender = sender.clone();
+    let preview_workflow = workflow_weak.clone();
     window.on_preview_job(move || {
-        if let Some(window) = preview_window.upgrade() {
-            launch_preview(&window, &preview_sender);
+        if let (Some(window), Some(workflow_window)) =
+            (preview_window.upgrade(), preview_workflow.upgrade())
+        {
+            launch_preview(&window, &workflow_window, &preview_sender, true);
         }
     });
 
     let run_window = window.as_weak();
     let run_sender = sender.clone();
     let run_report = live_report.clone();
+    let run_workflow = workflow_weak.clone();
     window.on_run_job(move || {
-        if let Some(window) = run_window.upgrade() {
+        if let (Some(window), Some(workflow_window)) =
+            (run_window.upgrade(), run_workflow.upgrade())
+        {
             *run_report.borrow_mut() = manager::RunReport::default();
-            launch_run(&window, &run_sender);
+            launch_run(&window, &workflow_window, &run_sender);
         }
     });
 
-    let save_window = window.as_weak();
-    let save_timer = preview_debounce.clone();
-    let save_sender = sender.clone();
-    window.on_save_profile(move || {
-        if let Some(window) = save_window.upgrade() {
-            save_profile(&window);
-            schedule_preview(&save_timer, window.as_weak(), save_sender.clone());
+    let show_workflow = workflow_weak.clone();
+    window.on_show_workflow(move || {
+        if let Some(workflow_window) = show_workflow.upgrade() {
+            let _ = workflow_window.show();
         }
     });
 
-    let delete_window = window.as_weak();
+    let manage_window = window.as_weak();
+    let manage_profile_manager = profile_manager_weak.clone();
+    profile_manager.set_current_profile(window.get_profile_name());
+    profile_manager.set_profile_save_name(window.get_profile_name());
+    profile_manager.set_target_game(window.get_target_game());
+    window.on_manage_profiles(move || {
+        if let (Some(window), Some(profile_manager)) =
+            (manage_window.upgrade(), manage_profile_manager.upgrade())
+        {
+            profile_manager.set_current_profile(window.get_profile_name());
+            profile_manager.set_profile_save_name(window.get_profile_name());
+            profile_manager.set_target_game(window.get_target_game());
+            let _ = profile_manager.show();
+        }
+    });
+
+    let close_profile_manager = profile_manager_weak.clone();
+    profile_manager.on_close_window(move || {
+        if let Some(profile_manager) = close_profile_manager.upgrade() {
+            let _ = profile_manager.hide();
+        }
+    });
+
+    let profile_save_main = window.as_weak();
+    let profile_save_manager = profile_manager_weak.clone();
+    let profile_save_timer = preview_debounce.clone();
+    let profile_save_sender = sender.clone();
+    let profile_save_workflow = workflow_weak.clone();
+    profile_manager.on_save_profile(move || {
+        if let (Some(window), Some(profile_manager)) =
+            (profile_save_main.upgrade(), profile_save_manager.upgrade())
+        {
+            save_profile(&window, &profile_manager);
+            schedule_preview(
+                &profile_save_timer,
+                window.as_weak(),
+                profile_save_workflow.clone(),
+                profile_save_sender.clone(),
+            );
+        }
+    });
+
+    let profile_delete_main = window.as_weak();
+    let profile_delete_manager = profile_manager_weak.clone();
     let profile_delete_timer = preview_debounce.clone();
     let profile_delete_sender = sender.clone();
-    window.on_delete_profile(move || {
-        if let Some(window) = delete_window.upgrade() {
-            delete_profile(&window);
+    let profile_delete_workflow = workflow_weak.clone();
+    profile_manager.on_delete_profile(move || {
+        if let (Some(window), Some(profile_manager)) = (
+            profile_delete_main.upgrade(),
+            profile_delete_manager.upgrade(),
+        ) {
+            delete_profile(&window, &profile_manager);
             schedule_preview(
                 &profile_delete_timer,
                 window.as_weak(),
+                profile_delete_workflow.clone(),
                 profile_delete_sender.clone(),
             );
         }
     });
 
-    let import_window = window.as_weak();
-    let import_timer = preview_debounce.clone();
-    let import_sender = sender.clone();
-    window.on_import_profile(move || {
-        if let Some(window) = import_window.upgrade() {
-            match import_profile(&window) {
-                Ok(()) => schedule_preview(&import_timer, window.as_weak(), import_sender.clone()),
+    let profile_import_main = window.as_weak();
+    let profile_import_manager = profile_manager_weak.clone();
+    let profile_import_timer = preview_debounce.clone();
+    let profile_import_sender = sender.clone();
+    let profile_import_workflow = workflow_weak.clone();
+    profile_manager.on_import_profile(move || {
+        if let (Some(window), Some(profile_manager)) = (
+            profile_import_main.upgrade(),
+            profile_import_manager.upgrade(),
+        ) {
+            match import_profile(&window, &profile_manager) {
+                Ok(()) => schedule_preview(
+                    &profile_import_timer,
+                    window.as_weak(),
+                    profile_import_workflow.clone(),
+                    profile_import_sender.clone(),
+                ),
                 Err(error) => window.set_status_message(error.into()),
             }
         }
     });
 
-    let export_window = window.as_weak();
-    window.on_export_profile(move || {
-        if let Some(window) = export_window.upgrade()
-            && let Err(error) = export_profile(&window)
+    let profile_export_main = window.as_weak();
+    let profile_export_manager = profile_manager_weak.clone();
+    profile_manager.on_export_profile(move || {
+        if let (Some(window), Some(_profile_manager)) = (
+            profile_export_main.upgrade(),
+            profile_export_manager.upgrade(),
+        ) && let Err(error) = export_profile(&window)
         {
             window.set_status_message(error.into());
+        }
+    });
+
+    let game_change_main = window.as_weak();
+    let game_change_manager = profile_manager_weak.clone();
+    let game_change_timer = preview_debounce.clone();
+    let game_change_sender = sender.clone();
+    let game_change_workflow = workflow_weak.clone();
+    profile_manager.on_target_changed(move |label| {
+        if let Some(window) = game_change_main.upgrade() {
+            let label = label.to_string();
+            match game_from_label(&label) {
+                Some(game) => {
+                    match profile::update_profile_game_for_gui(
+                        window.get_profile_name().as_str(),
+                        game,
+                    ) {
+                        Ok(()) => {
+                            window.set_target_game(label.clone().into());
+                            let _ = save_gui_preferences(&window);
+                            window.set_status_message(
+                                format!(
+                                    "Updated the game for profile '{}'.",
+                                    window.get_profile_name()
+                                )
+                                .into(),
+                            );
+                            schedule_preview(
+                                &game_change_timer,
+                                window.as_weak(),
+                                game_change_workflow.clone(),
+                                game_change_sender.clone(),
+                            );
+                        }
+                        Err(error) => {
+                            if let Some(profile_manager) = game_change_manager.upgrade() {
+                                profile_manager.set_target_game(window.get_target_game());
+                            }
+                            window.set_status_message(error.into());
+                        }
+                    }
+                }
+                None => {
+                    if let Some(profile_manager) = game_change_manager.upgrade() {
+                        profile_manager.set_target_game(window.get_target_game());
+                    }
+                    window.set_status_message(format!("Unsupported target game: {label}").into());
+                }
+            }
+        }
+    });
+
+    let workflow_close = workflow_weak.clone();
+    workflow_window.on_close_window(move || {
+        if let Some(workflow) = workflow_close.upgrade() {
+            let _ = workflow.hide();
+        }
+    });
+
+    let workflow_example_main = window.as_weak();
+    let workflow_example_preview = current_preview.clone();
+    let workflow_example = workflow_weak.clone();
+    workflow_window.on_example_selected(move |path| {
+        if let Some(window) = workflow_example_main.upgrade() {
+            let explanation = workflow_example_preview
+                .borrow()
+                .as_ref()
+                .and_then(|preview| preview.explanation_for_path(path.as_str()));
+            if let (Some(explanation), Some(workflow)) = (explanation, workflow_example.upgrade()) {
+                workflow.set_selected_rule_summary(explanation.clone().into());
+                window.set_status_message(explanation.into());
+            }
         }
     });
 
@@ -1743,10 +1962,10 @@ pub(super) fn run() -> Result<(), String> {
     });
 
     let profile_window = window.as_weak();
+    let profile_manager_on_change = profile_manager_weak.clone();
     window.on_profile_changed(move |name| {
         if let Some(window) = profile_window.upgrade() {
             let name = name.to_string();
-            window.set_profile_save_name(name.clone().into());
             if let Err(error) = profile::select_profile_for_gui(&name) {
                 window.set_status_message(error.into());
                 return;
@@ -1765,6 +1984,11 @@ pub(super) fn run() -> Result<(), String> {
                         window.set_status_message(error.into());
                         return;
                     }
+                    if let Some(profile_manager) = profile_manager_on_change.upgrade() {
+                        profile_manager.set_current_profile(name.as_str().into());
+                        profile_manager.set_profile_save_name(name.as_str().into());
+                        profile_manager.set_target_game(window.get_target_game());
+                    }
                     window.set_status_message(format!("Loaded profile '{name}'.").into());
                 }
                 Err(error) => window.set_status_message(error.into()),
@@ -1772,38 +1996,27 @@ pub(super) fn run() -> Result<(), String> {
         }
     });
 
-    let target_window = window.as_weak();
-    let target_timer = preview_debounce.clone();
-    let target_sender = sender.clone();
-    window.on_target_changed(move |label| {
-        if let Some(window) = target_window.upgrade() {
-            let label = label.to_string();
-            match game_from_label(&label) {
-                Some(game) => {
-                    if let Err(error) = profile::update_profile_game_for_gui(
-                        window.get_profile_name().as_str(),
-                        game,
-                    ) {
-                        window.set_status_message(error.into());
-                    } else {
-                        let _ = save_gui_preferences(&window);
-                        schedule_preview(&target_timer, window.as_weak(), target_sender.clone());
-                    }
-                }
-                None => {
-                    window.set_status_message(format!("Unsupported target game: {label}").into())
-                }
-            }
-        }
-    });
-
     let mode_window = window.as_weak();
     let mode_timer = preview_debounce.clone();
     let mode_sender = sender.clone();
+    let mode_workflow = workflow_weak.clone();
+    let mode_profile_manager = profile_manager_weak.clone();
     window.on_gui_mode_changed(move |label| {
         if let Some(window) = mode_window.upgrade() {
             match activate_gui_mode(&window, label.as_str()) {
-                Ok(()) => schedule_preview(&mode_timer, window.as_weak(), mode_sender.clone()),
+                Ok(()) => {
+                    if let Some(profile_manager) = mode_profile_manager.upgrade() {
+                        profile_manager.set_current_profile(window.get_profile_name());
+                        profile_manager.set_profile_save_name(window.get_profile_name());
+                        profile_manager.set_target_game(window.get_target_game());
+                    }
+                    schedule_preview(
+                        &mode_timer,
+                        window.as_weak(),
+                        mode_workflow.clone(),
+                        mode_sender.clone(),
+                    );
+                }
                 Err(error) => window.set_status_message(error.into()),
             }
         }
@@ -1819,10 +2032,22 @@ pub(super) fn run() -> Result<(), String> {
     });
 
     let theme_window = window.as_weak();
+    let theme_profile_manager = profile_manager_weak.clone();
+    let theme_workflow = workflow_weak.clone();
     window.on_dark_theme_changed(move |dark| {
         if let Some(window) = theme_window.upgrade() {
             window.global::<CAOTheme>().set_dark(dark);
             window.global::<CAOTheme>().invoke_apply();
+            if let Some(profile_manager) = theme_profile_manager.upgrade() {
+                profile_manager.set_dark_theme(dark);
+                profile_manager.global::<CAOTheme>().set_dark(dark);
+                profile_manager.global::<CAOTheme>().invoke_apply();
+            }
+            if let Some(workflow) = theme_workflow.upgrade() {
+                workflow.set_dark_theme(dark);
+                workflow.global::<CAOTheme>().set_dark(dark);
+                workflow.global::<CAOTheme>().invoke_apply();
+            }
             if let Err(error) = save_gui_preferences(&window) {
                 window.set_status_message(error.into());
             }
@@ -1841,6 +2066,7 @@ pub(super) fn run() -> Result<(), String> {
     let dry_run_window = window.as_weak();
     let dry_run_timer = preview_debounce.clone();
     let dry_run_sender = sender.clone();
+    let dry_run_workflow = workflow_weak.clone();
     window.on_dry_run_changed(move |_| {
         if let Some(window) = dry_run_window.upgrade() {
             window.set_status_message(if window.get_dry_run() {
@@ -1848,7 +2074,12 @@ pub(super) fn run() -> Result<(), String> {
             } else {
                 "Dry run is disabled; Run may change files and archives.".into()
             });
-            schedule_preview(&dry_run_timer, window.as_weak(), dry_run_sender.clone());
+            schedule_preview(
+                &dry_run_timer,
+                window.as_weak(),
+                dry_run_workflow.clone(),
+                dry_run_sender.clone(),
+            );
         }
     });
 
@@ -1877,11 +2108,11 @@ pub(super) fn run() -> Result<(), String> {
     window.on_remove_packed_files_changed(move |_| {
         if let Some(window) = remove_window.upgrade() {
             if window.get_remove_packed_files() {
-                window.set_impact_summary(
-                    "CAO will remove loose files that were successfully packed into a BSA.".into(),
+                window.set_status_message(
+                    "Loose files successfully packed into a BSA will be removed.".into(),
                 );
             } else {
-                window.set_impact_summary("Loose files will remain after archive creation.".into());
+                window.set_status_message("Packed loose files will be kept.".into());
             }
         }
     });
@@ -1889,6 +2120,7 @@ pub(super) fn run() -> Result<(), String> {
     let add_rule_window = window.as_weak();
     let add_rule_timer = preview_debounce.clone();
     let add_rule_sender = sender.clone();
+    let add_rule_workflow = workflow_weak.clone();
     window.on_add_rule(move || {
         if let Some(window) = add_rule_window.upgrade() {
             match add_rule(&window) {
@@ -1898,7 +2130,12 @@ pub(super) fn run() -> Result<(), String> {
                         return;
                     }
                     window.set_status_message("Rule added after the existing rules.".into());
-                    schedule_preview(&add_rule_timer, window.as_weak(), add_rule_sender.clone());
+                    schedule_preview(
+                        &add_rule_timer,
+                        window.as_weak(),
+                        add_rule_workflow.clone(),
+                        add_rule_sender.clone(),
+                    );
                 }
                 Err(error) => window.set_status_message(error.into()),
             }
@@ -1930,6 +2167,7 @@ pub(super) fn run() -> Result<(), String> {
     let rule_context_preview = current_preview.clone();
     let rule_context_timer = preview_debounce.clone();
     let rule_context_sender = sender.clone();
+    let rule_context_workflow = workflow_weak.clone();
     window.on_rule_context_changed(move |label| {
         if let Some(window) = rule_context_window.upgrade() {
             match show_selected_rule(&window, label.as_str()) {
@@ -1946,6 +2184,7 @@ pub(super) fn run() -> Result<(), String> {
                     schedule_preview(
                         &rule_context_timer,
                         window.as_weak(),
+                        rule_context_workflow.clone(),
                         rule_context_sender.clone(),
                     );
                 }
@@ -1964,6 +2203,7 @@ pub(super) fn run() -> Result<(), String> {
     let edit_rule_window = window.as_weak();
     let edit_rule_timer = preview_debounce.clone();
     let edit_rule_sender = sender.clone();
+    let edit_rule_workflow = workflow_weak.clone();
     window.on_edit_rule(move || {
         if let Some(window) = edit_rule_window.upgrade() {
             match edit_selected_rule(&window) {
@@ -1972,7 +2212,12 @@ pub(super) fn run() -> Result<(), String> {
                         window.set_status_message(error.into());
                         return;
                     }
-                    schedule_preview(&edit_rule_timer, window.as_weak(), edit_rule_sender.clone());
+                    schedule_preview(
+                        &edit_rule_timer,
+                        window.as_weak(),
+                        edit_rule_workflow.clone(),
+                        edit_rule_sender.clone(),
+                    );
                     window.set_status_message("File rule updated.".into());
                 }
                 Err(error) => window.set_status_message(error.into()),
@@ -1983,6 +2228,7 @@ pub(super) fn run() -> Result<(), String> {
     let move_up_window = window.as_weak();
     let move_up_timer = preview_debounce.clone();
     let move_up_sender = sender.clone();
+    let move_up_workflow = workflow_weak.clone();
     window.on_move_rule_up(move || {
         if let Some(window) = move_up_window.upgrade() {
             match move_selected_rule(&window, RuleMove::Up) {
@@ -1991,7 +2237,12 @@ pub(super) fn run() -> Result<(), String> {
                         window.set_status_message(error.into());
                         return;
                     }
-                    schedule_preview(&move_up_timer, window.as_weak(), move_up_sender.clone())
+                    schedule_preview(
+                        &move_up_timer,
+                        window.as_weak(),
+                        move_up_workflow.clone(),
+                        move_up_sender.clone(),
+                    )
                 }
                 Err(error) => window.set_status_message(error.into()),
             }
@@ -2001,6 +2252,7 @@ pub(super) fn run() -> Result<(), String> {
     let move_down_window = window.as_weak();
     let move_down_timer = preview_debounce.clone();
     let move_down_sender = sender.clone();
+    let move_down_workflow = workflow_weak.clone();
     window.on_move_rule_down(move || {
         if let Some(window) = move_down_window.upgrade() {
             match move_selected_rule(&window, RuleMove::Down) {
@@ -2009,7 +2261,12 @@ pub(super) fn run() -> Result<(), String> {
                         window.set_status_message(error.into());
                         return;
                     }
-                    schedule_preview(&move_down_timer, window.as_weak(), move_down_sender.clone())
+                    schedule_preview(
+                        &move_down_timer,
+                        window.as_weak(),
+                        move_down_workflow.clone(),
+                        move_down_sender.clone(),
+                    )
                 }
                 Err(error) => window.set_status_message(error.into()),
             }
@@ -2019,6 +2276,7 @@ pub(super) fn run() -> Result<(), String> {
     let delete_rule_window = window.as_weak();
     let delete_rule_timer = preview_debounce.clone();
     let delete_rule_sender = sender.clone();
+    let delete_rule_workflow = workflow_weak.clone();
     window.on_delete_rule(move || {
         if let Some(window) = delete_rule_window.upgrade() {
             let selected = window.get_selected_rule().to_string();
@@ -2041,6 +2299,7 @@ pub(super) fn run() -> Result<(), String> {
                     schedule_preview(
                         &delete_rule_timer,
                         window.as_weak(),
+                        delete_rule_workflow.clone(),
                         delete_rule_sender.clone(),
                     )
                 }
@@ -2052,6 +2311,7 @@ pub(super) fn run() -> Result<(), String> {
     let save_rule_window = window.as_weak();
     let save_rule_timer = preview_debounce.clone();
     let save_rule_sender = sender.clone();
+    let save_rule_workflow = workflow_weak.clone();
     window.on_save_rule_options(move || {
         if let Some(window) = save_rule_window.upgrade() {
             match save_selected_rule_options(&window) {
@@ -2059,23 +2319,14 @@ pub(super) fn run() -> Result<(), String> {
                     window.set_status_message(
                         "Selected rule settings saved to the active profile.".into(),
                     );
-                    schedule_preview(&save_rule_timer, window.as_weak(), save_rule_sender.clone());
+                    schedule_preview(
+                        &save_rule_timer,
+                        window.as_weak(),
+                        save_rule_workflow.clone(),
+                        save_rule_sender.clone(),
+                    );
                 }
                 Err(error) => window.set_status_message(error.into()),
-            }
-        }
-    });
-
-    let example_window = window.as_weak();
-    let example_preview = current_preview.clone();
-    window.on_example_selected(move |path| {
-        if let Some(window) = example_window.upgrade() {
-            let explanation = example_preview
-                .borrow()
-                .as_ref()
-                .and_then(|preview| preview.explanation_for_path(path.as_str()));
-            if let Some(explanation) = explanation {
-                window.set_selected_rule_summary(explanation.into());
             }
         }
     });

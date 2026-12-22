@@ -75,16 +75,15 @@ component ResizeControls inherits Rectangle {
 export component MainWindow inherits Window {
     title: "Cathedral Assets Optimizer";
     preferred-width: 860px;
-    preferred-height: 640px;
+    preferred-height: 520px;
     min-width: 760px;
-    min-height: 540px;
+    min-height: 460px;
 
     in-out property <string> input-folder: "";
     in-out property <string> task: "Custom";
     in-out property <string> target-game: "Fallout: New Vegas";
     in-out property <string> archive-operation: "None";
     in-out property <string> profile-name: "FNV";
-    in-out property <string> profile-save-name: "FNV";
     in-out property <string> gui-mode: "Advanced";
     in-out property <string> options-action: "Options";
     in-out property <bool> remember-gui-mode: false;
@@ -92,7 +91,6 @@ export component MainWindow inherits Window {
     in-out property <string> scope-mode: "One mod";
     in-out property <string> settings-context: "Everything else (default)";
     in-out property <string> active-tab: "bsa";
-    in-out property <bool> profile-manager-open: false;
     in-out property <bool> dry-run: false;
     in-out property <bool> include-meshes: true;
     in-out property <bool> include-textures: true;
@@ -109,12 +107,6 @@ export component MainWindow inherits Window {
     in-out property <[ModFolderChoice]> mod-folder-options: [];
     in-out property <bool> remove-packed-files: true;
     in-out property <bool> busy: false;
-    in-out property <float> progress-fraction: 0.0;
-    in-out property <string> preview-summary: "Choose an input folder to preview file handling.";
-    in-out property <string> preview-details: "File and processing previews are read-only and are not backups.";
-    in-out property <string> processing-summary: "Run a preview to see planned actions.";
-    in-out property <string> selected-rule-summary: "Select an example to see which rule wins.";
-    in-out property <[string]> example-paths: [];
     in-out property <string> included-mods-summary: "One mod folder selected.";
     in-out property <string> texture-resize-summary: "No resize";
     in-out property <[string]> profile-rules: [];
@@ -136,7 +128,6 @@ export component MainWindow inherits Window {
     in-out property <string> sample-path: "";
     in-out property <string> sample-result: "Enter a relative path to preview rule matching.";
     in-out property <string> rule-impact-summary: "Choose an input folder to preview rule impact.";
-    in-out property <string> impact-summary: "No destructive effects selected.";
     in-out property <string> status-message: "Ready";
 
     in-out property <string> resize-mode: "No resize";
@@ -157,7 +148,6 @@ export component MainWindow inherits Window {
     property <[string]> gui-modes: ["Quick Optimize", "Medium", "Advanced"];
     property <[string]> options-actions: ["Options", "Config folder", "Documentation", "Discord", "Donate", "About"];
     property <[string]> scope-modes: ["One mod", "Several mods"];
-    property <[string]> games: ["Morrowind", "Oblivion", "Fallout: New Vegas", "Skyrim LE", "Skyrim SE", "Fallout 4", "Starfield", "Custom"];
     property <[string]> archive-operations: ["None", "Extract archives", "Create archive"];
     in-out property <[string]> profiles: ["FNV", "SSE", "SLE", "FO4NG", "Starfield"];
     property <[string]> rule-kinds: ["Folder + extension", "Glob", "Regular expression"];
@@ -172,13 +162,10 @@ export component MainWindow inherits Window {
     callback choose-folder();
     callback preview-job();
     callback run-job();
-    callback save-profile();
-    callback delete-profile();
-    callback import-profile();
-    callback export-profile();
+    callback show-workflow();
+    callback manage-profiles();
     callback profile-changed(string);
     callback task-changed(string);
-    callback target-changed(string);
     callback archive-operation-changed(string);
     callback gui-mode-changed(string);
     callback remember-mode-changed(bool);
@@ -188,7 +175,6 @@ export component MainWindow inherits Window {
     callback scope-changed(bool);
     callback scope-mode-changed(string);
     callback mod-folder-toggled(string);
-    callback example-selected(string);
     callback add-rule();
     callback edit-rule();
     callback rule-selected(string);
@@ -250,17 +236,9 @@ export component MainWindow inherits Window {
                     selected(value) => { root.profile-changed(value); root.configuration-changed(); }
                 }
                 if root.gui-mode != "Quick Optimize": Button {
-                    text: root.profile-manager-open ? "Close" : "Manage";
+                    text: "Manage…";
                     enabled: !root.busy;
-                    clicked => { root.profile-manager-open = !root.profile-manager-open; }
-                }
-                if root.gui-mode != "Quick Optimize": Text { text: "Game"; color: root.primary-text-color; vertical-alignment: center; }
-                if root.gui-mode != "Quick Optimize": ComboBox {
-                    model: root.games;
-                    current-value <=> root.target-game;
-                    width: 160px;
-                    enabled: !root.busy;
-                    selected(value) => { root.target-changed(value); root.configuration-changed(); }
+                    clicked => { root.manage-profiles(); }
                 }
                 Rectangle { horizontal-stretch: 1; background: transparent; }
                 ComboBox {
@@ -275,26 +253,6 @@ export component MainWindow inherits Window {
                         else if value == "Donate" { root.open-donate(); }
                         else if value == "About" { root.show-about(); }
                         root.options-action = "Options";
-                    }
-                }
-            }
-
-            if root.profile-manager-open && root.gui-mode != "Quick Optimize": Rectangle {
-                border-radius: 8px;
-                border-width: 1px;
-                border-color: root.border-color;
-                background: root.panel-color;
-                VerticalLayout {
-                    padding: 10px;
-                    spacing: 8px;
-                    Text { text: "Profile manager"; color: root.primary-text-color; font-weight: 700; }
-                    HorizontalLayout {
-                        spacing: 8px;
-                        LineEdit { text <=> root.profile-save-name; placeholder-text: "New or selected profile name"; horizontal-stretch: 1; enabled: !root.busy; }
-                        Button { text: "Save / New"; enabled: !root.busy; clicked => { root.save-profile(); } }
-                        Button { text: "Delete"; enabled: !root.busy; clicked => { root.delete-profile(); } }
-                        Button { text: "Import…"; enabled: !root.busy; clicked => { root.import-profile(); } }
-                        Button { text: "Export…"; enabled: !root.busy; clicked => { root.export-profile(); } }
                     }
                 }
             }
@@ -348,7 +306,13 @@ export component MainWindow inherits Window {
                     toggled => { root.dry-run-changed(root.dry-run); root.configuration-changed(); }
                 }
                 Button { text: "Preview"; enabled: !root.busy; clicked => { root.preview-job(); } }
-                Button { text: root.busy ? "Working…" : "Run"; enabled: !root.busy; clicked => { root.run-job(); } }
+                Button {
+                    text: root.busy ? "Workflow…" : "Run";
+                    clicked => {
+                        if root.busy { root.show-workflow(); }
+                        else { root.run-job(); }
+                    }
+                }
             }
 
             if root.several-mods: Rectangle {
@@ -403,14 +367,15 @@ export component MainWindow inherits Window {
                 border-width: 1px;
                 border-color: root.border-color;
                 background: root.panel-color;
-                ScrollView {
-                    horizontal-stretch: 1;
-                    height: parent.height;
-                    VerticalLayout {
-                        padding: 12px;
-                        spacing: 10px;
+                    ScrollView {
+                        horizontal-stretch: 1;
+                        height: parent.height;
+                        VerticalLayout {
+                            padding: 12px;
+                            spacing: 10px;
+                            alignment: start;
 
-                        if root.active-tab == "bsa": VerticalLayout {
+                            if root.active-tab == "bsa": VerticalLayout {
                             spacing: 8px;
                             Text { text: "Process BSAs"; color: root.primary-text-color; font-size: 17px; font-weight: 700; }
                             HorizontalLayout {
@@ -425,7 +390,6 @@ export component MainWindow inherits Window {
                                 CheckBox { text: "Remove loose files packed into a BSA"; checked <=> root.remove-packed-files; enabled: !root.busy && root.archive-operation == "Create archive"; toggled => { root.remove-packed-files-changed(root.remove-packed-files); root.configuration-changed(); } }
                                 if root.target-game == "Fallout: New Vegas": CheckBox { text: "Create override markers"; checked <=> root.make-overrides; enabled: !root.busy; toggled => { root.configuration-changed(); } }
                             }
-                            Text { text: root.impact-summary; color: root.accent-color; wrap: word-wrap; }
                         }
 
                         if root.active-tab == "packing": VerticalLayout {
@@ -560,19 +524,139 @@ export component MainWindow inherits Window {
                 }
             }
 
-            if root.gui-mode != "Advanced" || root.active-tab != "rules": HorizontalLayout {
-                height: 144px;
+            HorizontalLayout {
+                spacing: 8px;
+                Text { text: root.status-message; color: root.secondary-text-color; vertical-alignment: center; horizontal-stretch: 1; }
+            }
+        }
+    }
+}
+
+export component ProfileManagerWindow inherits Window {
+    title: "Cathedral Assets Optimizer — Profiles";
+    preferred-width: 620px;
+    preferred-height: 270px;
+    min-width: 520px;
+    min-height: 240px;
+
+    in-out property <bool> dark-theme: true;
+    in-out property <bool> busy: false;
+    in-out property <string> current-profile: "FNV";
+    in-out property <string> profile-save-name: "FNV";
+    in-out property <string> target-game: "Fallout: New Vegas";
+    property <[string]> games: ["Morrowind", "Oblivion", "Fallout: New Vegas", "Skyrim LE", "Skyrim SE", "Fallout 4", "Starfield", "Custom"];
+    property <color> window-color: dark-theme ? #10161f : #eef1f4;
+    property <color> panel-color: dark-theme ? #19232f : #ffffff;
+    property <color> border-color: dark-theme ? #344252 : #cbd3dc;
+    property <color> primary-text-color: dark-theme ? #edf1f5 : #1c2733;
+    property <color> secondary-text-color: dark-theme ? #aab6c4 : #536273;
+
+    callback target-changed(string);
+    callback save-profile();
+    callback delete-profile();
+    callback import-profile();
+    callback export-profile();
+    callback close-window();
+
+    Rectangle {
+        background: root.window-color;
+        VerticalLayout {
+            padding: 14px;
+            spacing: 10px;
+
+            HorizontalLayout {
+                spacing: 8px;
+                Text { text: "Profile manager"; color: root.primary-text-color; font-size: 19px; font-weight: 700; }
+                Rectangle { horizontal-stretch: 1; background: transparent; }
+                Text { text: "Current: " + root.current-profile; color: root.secondary-text-color; vertical-alignment: center; }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Text { text: "Corresponding game"; color: root.primary-text-color; width: 140px; vertical-alignment: center; }
+                ComboBox {
+                    model: root.games;
+                    current-value <=> root.target-game;
+                    horizontal-stretch: 1;
+                    enabled: !root.busy;
+                    selected(value) => { root.target-changed(value); }
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Text { text: "Profile name"; color: root.primary-text-color; width: 140px; vertical-alignment: center; }
+                LineEdit { text <=> root.profile-save-name; placeholder-text: "Name for the saved profile"; horizontal-stretch: 1; enabled: !root.busy; }
+            }
+            Text {
+                text: "Save / New updates the selected profile or creates a copy. Import and export use CAO profile JSON files.";
+                color: root.secondary-text-color;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Rectangle { horizontal-stretch: 1; background: transparent; }
+                Button { text: "Save / New"; enabled: !root.busy; clicked => { root.save-profile(); } }
+                Button { text: "Delete"; enabled: !root.busy; clicked => { root.delete-profile(); } }
+                Button { text: "Import…"; enabled: !root.busy; clicked => { root.import-profile(); } }
+                Button { text: "Export…"; enabled: !root.busy; clicked => { root.export-profile(); } }
+                Button { text: "Close"; clicked => { root.close-window(); } }
+            }
+        }
+    }
+}
+
+export component WorkflowWindow inherits Window {
+    title: "Cathedral Assets Optimizer — Preview and Progress";
+    preferred-width: 900px;
+    preferred-height: 650px;
+    min-width: 720px;
+    min-height: 500px;
+
+    in-out property <bool> dark-theme: true;
+    in-out property <bool> busy: false;
+    in-out property <float> progress-fraction: 0.0;
+    in-out property <string> preview-summary: "Choose an input folder to preview file handling.";
+    in-out property <string> preview-details: "File and processing previews are read-only and are not backups.";
+    in-out property <string> processing-summary: "Run a preview to see planned actions.";
+    in-out property <string> selected-rule-summary: "Select an example to see which rule wins.";
+    in-out property <[string]> example-paths: [];
+    in-out property <string> rule-impact-summary: "Choose an input folder to preview rule impact.";
+    in-out property <string> impact-summary: "No destructive effects selected.";
+    in-out property <string> status-message: "Ready";
+    property <color> window-color: dark-theme ? #10161f : #eef1f4;
+    property <color> panel-color: dark-theme ? #19232f : #ffffff;
+    property <color> border-color: dark-theme ? #344252 : #cbd3dc;
+    property <color> primary-text-color: dark-theme ? #edf1f5 : #1c2733;
+    property <color> secondary-text-color: dark-theme ? #aab6c4 : #536273;
+    property <color> accent-color: #d99a45;
+
+    callback example-selected(string);
+    callback close-window();
+
+    Rectangle {
+        background: root.window-color;
+        VerticalLayout {
+            padding: 12px;
+            spacing: 8px;
+
+            HorizontalLayout {
+                spacing: 8px;
+                Text { text: root.busy ? "CAO is processing" : "Preview and results"; color: root.primary-text-color; font-size: 19px; font-weight: 700; }
+                Rectangle { horizontal-stretch: 1; background: transparent; }
+                Text { text: root.status-message; color: root.secondary-text-color; vertical-alignment: center; }
+            }
+
+            HorizontalLayout {
+                vertical-stretch: 1;
                 spacing: 8px;
                 Rectangle {
                     horizontal-stretch: 1;
-                    height: 144px;
                     border-radius: 6px;
                     border-width: 1px;
                     border-color: root.border-color;
                     background: root.panel-color;
                     VerticalLayout {
-                        padding: 8px;
-                        spacing: 4px;
+                        padding: 10px;
+                        spacing: 6px;
                         Text { text: "File preview"; color: root.primary-text-color; font-weight: 700; }
                         Text { text: root.preview-summary; color: root.secondary-text-color; wrap: word-wrap; }
                         Rectangle {
@@ -583,11 +667,10 @@ export component MainWindow inherits Window {
                                 horizontal-stretch: 1;
                                 height: parent.height;
                                 VerticalLayout {
-                                    padding: 3px;
+                                    padding: 4px;
                                     spacing: 2px;
                                     for path in root.example-paths: Button {
                                         text: path;
-                                        enabled: !root.busy;
                                         clicked => { root.example-selected(path); }
                                     }
                                     if root.example-paths.length == 0: Text {
@@ -603,30 +686,29 @@ export component MainWindow inherits Window {
                 }
                 Rectangle {
                     horizontal-stretch: 1;
-                    height: 144px;
                     border-radius: 6px;
                     border-width: 1px;
                     border-color: root.border-color;
                     background: root.panel-color;
                     VerticalLayout {
-                        padding: 8px;
-                        spacing: 4px;
-                        Text { text: "Processing"; color: root.primary-text-color; font-weight: 700; }
+                        padding: 10px;
+                        spacing: 6px;
+                        Text { text: "Processing plan and results"; color: root.primary-text-color; font-weight: 700; }
                         ScrollView {
                             horizontal-stretch: 1;
-                            height: 96px;
-                            VerticalLayout {
-                                spacing: 4px;
+                            vertical-stretch: 1;
+                            Rectangle {
+                                background: transparent;
                                 Text { text: root.processing-summary; color: root.secondary-text-color; wrap: word-wrap; }
-                                Text { text: root.impact-summary; color: root.accent-color; wrap: word-wrap; }
                             }
                         }
+                        Text { text: root.rule-impact-summary; color: root.secondary-text-color; wrap: word-wrap; }
                     }
                 }
             }
 
             Rectangle {
-                height: 5px;
+                height: 6px;
                 border-radius: 3px;
                 background: root.border-color;
                 Rectangle {
@@ -639,6 +721,7 @@ export component MainWindow inherits Window {
             HorizontalLayout {
                 spacing: 8px;
                 Text { text: root.status-message; color: root.secondary-text-color; vertical-alignment: center; horizontal-stretch: 1; }
+                Button { text: "Close"; clicked => { root.close-window(); } }
             }
         }
     }
