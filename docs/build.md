@@ -1,115 +1,63 @@
 # Build CAO from source
 
-## Windows
+CAO is built as a Rust executable with a Slint desktop UI and the existing CLI. CMake is used only to
+unpack fixture archives and run the Rust test suite.
 
-These instructions use the repository's `vs2022-windows` CMake preset.
+The app is the workspace's root package (`src/` and `tests/`); the reusable Bethutil crate lives in
+`crates/bethutil/`, with its archived test fixtures in `crates/bethutil/tests/fixtures/`.
 
-### Requirements
+## Requirements
 
-- Windows 10 or later
-- Visual Studio 2022 with the **Desktop development with C++** workload and a Windows SDK
-- CMake 3.21 or later
-- Git
-- vcpkg
+- Rust 1.88 or later with Cargo
+- A native C/C++ toolchain and the platform graphics/windowing development libraries required by
+  Slint and third-party Rust dependencies such as `nifly`
+- CMake 3.21 or later and Ninja to run the fixture-backed CTest suite
 
-CAO's manifest installs its dependencies, including Qt 6. You do not need to install Qt separately
-or pass Qt directory options to CMake.
+## Build the executable
 
-### Install vcpkg
+From the repository root:
 
-Clone and bootstrap vcpkg, then set the `VCPKG_ROOT` environment variable to its directory. For example,
-in PowerShell:
-
-```powershell
-git clone https://github.com/microsoft/vcpkg.git C:\vcpkg
-& C:\vcpkg\bootstrap-vcpkg.bat
-$env:VCPKG_ROOT = "C:\vcpkg"
+```sh
+cargo build --locked --release --bin Cathedral_Assets_Optimizer
 ```
 
-Set `VCPKG_ROOT` as a persistent user environment variable if you want to use it from future terminals.
-Open a new terminal after changing persistent environment variables.
+The executable is written to `target/release/`. Launching it without arguments opens the desktop UI;
+use `--cli` for headless runs. On Windows, build from a Visual Studio Developer PowerShell so Cargo
+can find the MSVC toolchain.
 
-### Configure and build
+## Test
 
-Clone the CAO repository and configure it with the Windows preset:
+Configure and run the complete Rust test suite, including Bethutil's archived fixtures:
 
-```powershell
-git clone https://github.com/Guekka/cathedral-assets-optimizer.git
-cd cathedral-assets-optimizer
-cmake --preset vs2022-windows
-cmake --build build --config Debug
+```sh
+cmake --preset rust-tests
+ctest --preset rust-tests
 ```
 
-The first configure downloads the dependencies declared by the vcpkg manifest and may take some time.
-The preset generates a Visual Studio solution in `build`; you can open it in Visual Studio instead of
-building from the command line.
+The `rust-tests` preset uses Ninja and writes fixtures and build output under `build-rust/`.
 
-The executable target is `Cathedral_Assets_Optimizer`. To build only that target:
+## Linux release bundle
 
-```powershell
-cmake --build build --config Debug --target Cathedral_Assets_Optimizer
-```
-
-### Troubleshooting
-
-- If CMake cannot find vcpkg, confirm `VCPKG_ROOT` points to the vcpkg checkout containing
-  `scripts/buildsystems/vcpkg.cmake`, then configure from a new terminal.
-- If configuration reports a missing package, check that vcpkg completed its manifest install and
-  review the first package error in the configure output.
-- Do not pass the old `Qt5_DIR` or `Qt5LinguistTools_DIR` options; this version uses Qt 6 through
-  vcpkg.
+The Linux CI bundle is built on Ubuntu 24.04 against system libraries, so it does not depend on
+Nix-store paths. It is not a fully static or AppImage package: it needs a compatible glibc and the
+host's usual X11/Wayland, XKB, graphics, font, and zlib runtime libraries. Older distributions may
+need a newer runtime.
 
 ## Linux with Nix
 
-The repository provides a Nix flake with the compiler, CMake, Ninja, vcpkg, Qt 6, and the supporting
-build tools. Use the `ninja-linux-prebuilt-qt` preset when using Qt from the Nix development shell; it
-uses the `x64-linux` vcpkg triplet and the Qt provided by Nix.
-
-### Requirements
-
-- An x86_64 Linux system
-- Nix with the `nix-command` and `flakes` experimental features enabled
-- Git
-
-You do not need to install CMake, Ninja, vcpkg, Qt, or the compiler separately; the development shell
-provides them.
-
-### Configure and build
-
-Clone the repository if you have not already, then run these commands from its root:
+The repository flake provides Rust, CMake, Ninja, a native compiler, zlib, and the Linux graphics,
+windowing, and font dependencies used by Slint:
 
 ```sh
 nix develop
+cargo build --locked --release --bin Cathedral_Assets_Optimizer
+cmake --preset rust-tests
+ctest --preset rust-tests
 ```
 
-This opens a shell with the flake's development environment active. From that shell, configure and
-build CAO:
+Generate the bundled dependency notices after dependency updates with:
 
 ```sh
-cmake --preset ninja-linux-prebuilt-qt
-cmake --build build/ninja-linux-prebuilt-qt
+mkdir -p target
+cargo about generate --workspace --locked about.hbs --output-file target/THIRD_PARTY_NOTICES.html
 ```
-
-The CMake preset configures a Debug build with Ninja; the first configure/build may download
-dependencies through vcpkg and take some time. The executable target is `Cathedral_Assets_Optimizer`.
-Nix supplies Qt while vcpkg installs the remaining manifest dependencies.
-
-The Linux preset enables AddressSanitizer, UndefinedBehaviorSanitizer, and coverage instrumentation.
-
-If you use direnv, the repository's `.envrc` already enters this development shell. After installing
-and configuring direnv for your shell, run `direnv allow` from the repository root.
-
-If flakes are not enabled in your Nix configuration, enable the `nix-command` and `flakes` features
-for this invocation:
-
-```sh
-nix --extra-experimental-features "nix-command flakes" develop
-```
-
-### Troubleshooting
-
-- If Nix reports that `nix-command` or `flakes` is experimental and disabled, enable both features in
-  your Nix configuration and start a new shell.
-- If CMake cannot find vcpkg or Qt, make sure you entered the flake development shell and use the
-  `ninja-linux-prebuilt-qt` preset. The shell sets up `VCPKG_ROOT`, `Qt6_DIR`, Qt's runtime
-  environment, and the prebuilt-Qt overlay ports.

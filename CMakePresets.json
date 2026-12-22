@@ -1,209 +1,27 @@
 {
+  "version": 3,
   "configurePresets": [
     {
-      "binaryDir": "${sourceDir}/build",
+      "name": "rust-tests",
+      "displayName": "Rust workspace tests",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build-rust",
       "cacheVariables": {
         "BUILD_TESTING": {
           "type": "BOOL",
           "value": "ON"
-        },
-        "CMAKE_BUILD_TYPE": {
-          "type": "STRING",
-          "value": "Debug"
         }
-      },
-      "errors": {
-        "deprecated": true
-      },
-      "hidden": true,
-      "name": "cmake-dev",
-      "warnings": {
-        "deprecated": true,
-        "dev": true
       }
-    },
-    {
-      "cacheVariables": {
-        "CMAKE_TOOLCHAIN_FILE": {
-          "type": "STRING",
-          "value": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake"
-        },
-        "VCPKG_MANIFEST_NO_DEFAULT_FEATURES": {
-          "type": "BOOL",
-          "value": "ON"
-        },
-        "VCPKG_OVERLAY_PORTS": {
-          "type": "STRING",
-          "value": "${sourceDir}/cmake/ports"
-        },
-		"VCPKG_OVERLAY_TRIPLETS": {
-          "type": "STRING",
-          "value": "${sourceDir}/cmake/triplets"
-        }
-      },
-      "hidden": true,
-      "name": "vcpkg"
-    },
-    {
-      "cacheVariables": {
-        "CMAKE_EXE_LINKER_FLAGS_RELEASE": {
-          "type": "STRING",
-          "value": "/DEBUG:FASTLINK"
-        },
-        "CMAKE_MSVC_RUNTIME_LIBRARY": {
-          "type": "STRING",
-          "value": "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL"
-        },
-        "VCPKG_TARGET_TRIPLET": {
-          "type": "STRING",
-          "value": "x64-windows-static-md-coroutine-abi2"
-        }
-      },
-      "hidden": true,
-      "name": "windows"
-    },
-    {
-      "cacheVariables": {
-        "CMAKE_CXX_FLAGS": {
-          "type": "STRING",
-          "value": "-fno-sanitize-recover=undefined -fsanitize=address,undefined -pedantic -pedantic-errors -Wall -Wextra --coverage"
-        },
-        "CMAKE_EXE_LINKER_FLAGS": {
-          "type": "STRING",
-          "value": "-fno-sanitize-recover=undefined -fsanitize=address,undefined --coverage"
-        },
-        "CMAKE_EXPORT_COMPILE_COMMANDS": {
-          "type": "BOOL",
-          "value": "ON"
-        },
-        "VCPKG_TARGET_TRIPLET": {
-          "type": "STRING",
-          "value": "x64-linux"
-        }
-      },
-      "hidden": true,
-      "name": "linux"
-    },
-    {
-      "cacheVariables": {
-        "VCPKG_OVERLAY_PORTS": {
-          "type": "STRING",
-          "value": "${sourceDir}/cmake/ports;${sourceDir}/cmake/prebuilt-qt-ports"
-        }
-      },
-      "hidden": true,
-      "name": "prebuilt-qt"
-    },
-    {
-      "architecture": {
-        "strategy": "set",
-        "value": "x64"
-      },
-      "cacheVariables": {
-        "CMAKE_CXX_FLAGS": "/EHsc /MP /W4 /WX /external:anglebrackets /external:W0"
-      },
-      "generator": "Visual Studio 17 2022",
-      "inherits": [
-        "cmake-dev",
-        "vcpkg",
-        "windows"
-      ],
-      "name": "vs2022-windows",
-      "toolset": "v143"
-    },
-    {
-      "cacheVariables": {
-        "CMAKE_BUILD_TYPE": {
-          "type": "STRING",
-          "value": "RelWithDebInfo"
-        }
-      },
-      "inherits": [
-        "ninja-windows"
-      ],
-      "name": "ninja-windows-relwithdebinfo"
-    },
-    {
-      "cacheVariables": {
-        "Qt6_DIR": {
-          "type": "PATH",
-          "value": "$env{QT_ROOT_DIR}/lib/cmake/Qt6"
-        }
-      },
-      "inherits": [
-        "prebuilt-qt",
-        "vs2022-windows"
-      ],
-      "name": "vs2022-windows-prebuilt-qt"
-    },
-    {
-      "cacheVariables": {
-        "CMAKE_CXX_FLAGS": "/EHsc /MP /W4 /WX /external:anglebrackets /external:W0"
-      },
-      "generator": "Ninja",
-      "inherits": [
-        "cmake-dev",
-        "vcpkg",
-        "windows"
-      ],
-      "name": "ninja-windows"
-    },
-    {
-      "binaryDir": "${sourceDir}/build/ninja-windows-prebuilt-qt",
-      "cacheVariables": {
-        "Qt6_DIR": {
-          "type": "PATH",
-          "value": "$env{QT_ROOT_DIR}/lib/cmake/Qt6"
-        }
-      },
-      "inherits": [
-        "prebuilt-qt",
-        "ninja-windows"
-      ],
-      "name": "ninja-windows-prebuilt-qt"
-    },
-    {
-      "cacheVariables": {
-        "BUILD_TESTING": {
-          "type": "BOOL",
-          "value": "OFF"
-        }
-      },
-      "inherits": [
-        "vs2022-windows-prebuilt-qt"
-      ],
-      "name": "vs2022-windows-production"
-    },
-    {
-      "generator": "Ninja",
-      "inherits": [
-        "cmake-dev",
-        "linux",
-        "vcpkg"
-      ],
-      "name": "ninja-linux"
-    },
-    {
-      "binaryDir": "${sourceDir}/build/ninja-linux-prebuilt-qt",
-      "cacheVariables": {
-        "Qt6_DIR": {
-          "type": "PATH",
-          "value": "$env{Qt6_DIR}"
-        }
-      },
-      "inherits": [
-        "prebuilt-qt",
-        "ninja-linux"
-      ],
-      "name": "ninja-linux-prebuilt-qt"
     }
   ],
   "buildPresets": [
-    {
-      "name": "production",
-      "configurePreset": "vs2022-windows-production",
-      "configuration": "Release"
-    }
+    { "name": "rust-tests", "configurePreset": "rust-tests" }
   ],
-  "version": 3
+  "testPresets": [
+    {
+      "name": "rust-tests",
+      "configurePreset": "rust-tests",
+      "output": { "outputOnFailure": true }
+    }
+  ]
 }

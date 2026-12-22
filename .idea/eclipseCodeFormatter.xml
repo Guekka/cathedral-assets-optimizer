@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project version="4">
+  <component name="EclipseCodeFormatterProjectSettings">
+    <option name="selectedGlobalProfile">
+      <Settings>
+        <option name="formatter" value="ECLIPSE" />
+        <option name="id" value="1726047849981" />
+        <option name="importOrder" value="java;javax" />
+        <option name="name" value="Amadeus" />
+        <option name="pathToConfigFileJava" value="$USER_HOME$/code/amadeus/acmd-tooling/local_tests/formatting/amadeus.xml" />
+        <option name="selectedJavaProfile" value="Amadeus" />
+      </Settings>
+    </option>
+  </component>
+</project>

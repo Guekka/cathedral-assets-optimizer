@@ -1,0 +1,2179 @@
+use std::{
+    cell::RefCell,
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+    rc::Rc,
+    sync::mpsc::{self, Receiver, Sender},
+    thread,
+    time::Duration,
+};
+
+use slint::{ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
+use tinyfiledialogs::{MessageBoxIcon, YesNo, message_box_ok, message_box_yes_no};
+
+use crate::{
+    logger, manager,
+    profile::{
+        self, ArchiveJobOperation, AssetOperation, FilePatternKind, FileRule, Game, GuiMode,
+        GuiPreferences, GuiTheme, JobOperations, RuleMove, TextureResizeOptions,
+    },
+};
+
+slint::include_modules!();
+
+const DEFAULT_RULE_CONTEXT: &str = "Everything else (default)";
+const DOCUMENTATION_URL: &str = "https://www.nexusmods.com/skyrimspecialedition/mods/23316";
+const DISCORD_URL: &str = "https://discord.gg/SwfTzHGQcy";
+const DONATION_URL: &str = "https://ko-fi.com/guekka";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum TaskKind {
+    PrepareAssets,
+    ExtractArchive,
+    CreateArchive,
+    Custom,
+}
+
+#[derive(Clone, Debug)]
+enum JobScope {
+    SingleMod(PathBuf),
+    ParentWithModFolders {
+        parent: PathBuf,
+        folders: Vec<PathBuf>,
+    },
+}
+
+impl JobScope {
+    fn folders(&self) -> Vec<PathBuf> {
+        match self {
+            Self::SingleMod(path) => vec![path.clone()],
+            Self::ParentWithModFolders { folders, .. } => folders.clone(),
+        }
+    }
+
+    fn summary(&self) -> String {
+        match self {
+            Self::SingleMod(path) => format!("One mod: {}", path.display()),
+            Self::ParentWithModFolders { parent, folders } => {
+                let included = folders
+                    .iter()
+                    .map(|path| path.file_name().unwrap_or_default().to_string_lossy())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!(
+                    "{} mod folder(s) under {}: {}",
+                    folders.len(),
+                    parent.display(),
+                    included
+                )
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct JobDraft {
+    task: TaskKind,
+    profile_name: String,
+    scope: JobScope,
+    target_game: Game,
+    dry_run: bool,
+    operations: JobOperations,
+}
+
+enum UiEvent {
+    PreviewFinished(Result<manager::JobPreview, String>),
+    RunPreviewReady {
+        result: Result<manager::JobPreview, String>,
+        job: JobDraft,
+        input_paths: Vec<PathBuf>,
+        runtime_profile: crate::RuntimeProfile,
+    },
+    RunProgress(manager::RunEvent),
+    RunFinished(Result<manager::RunReport, String>),
+}
+
+fn task_from_label(label: &str) -> Option<TaskKind> {
+    match label {
+        "Prepare assets" => Some(TaskKind::PrepareAssets),
+        "Extract archive" => Some(TaskKind::ExtractArchive),
+        "Create archive" => Some(TaskKind::CreateArchive),
+        "Custom" => Some(TaskKind::Custom),
+        _ => None,
+    }
+}
+
+fn task_label(task: TaskKind) -> &'static str {
+    match task {
+        TaskKind::PrepareAssets => "Prepare assets",
+        TaskKind::ExtractArchive => "Extract archive",
+        TaskKind::CreateArchive => "Create archive",
+        TaskKind::Custom => "Custom",
+    }
+}
+
+fn game_from_label(label: &str) -> Option<Game> {
+    match label {
+        "Morrowind" => Some(Game::Tes3),
+        "Oblivion" => Some(Game::Tes4),
+        "Fallout: New Vegas" => Some(Game::Fnv),
+        "Skyrim LE" => Some(Game::Sle),
+        "Skyrim SE" => Some(Game::Sse),
+        "Fallout 4" => Some(Game::Fo4),
+        "Starfield" => Some(Game::Starfield),
+        "Custom" => Some(Game::Custom),
+        _ => None,
+    }
+}
+
+fn game_label(game: Game) -> &'static str {
+    match game {
+        Game::Tes3 => "Morrowind",
+        Game::Tes4 => "Oblivion",
+        Game::Fnv => "Fallout: New Vegas",
+        Game::Sle => "Skyrim LE",
+        Game::Sse => "Skyrim SE",
+        Game::Fo4 => "Fallout 4",
+        Game::Starfield => "Starfield",
+        Game::Custom => "Custom",
+    }
+}
+
+fn gui_mode_from_label(label: &str) -> Option<GuiMode> {
+    match label {
+        "Quick Optimize" => Some(GuiMode::QuickOptimize),
+        "Medium" => Some(GuiMode::Medium),
+        "Advanced" => Some(GuiMode::Advanced),
+        _ => None,
+    }
+}
+
+fn gui_mode_label(mode: GuiMode) -> &'static str {
+    match mode {
+        GuiMode::QuickOptimize => "Quick Optimize",
+        GuiMode::Medium => "Medium",
+        GuiMode::Advanced => "Advanced",
+    }
+}
+
+fn gui_theme_from_toggle(dark: bool) -> GuiTheme {
+    if dark {
+        GuiTheme::Dark
+    } else {
+        GuiTheme::Light
+    }
+}
+
+fn gui_theme_is_dark(theme: GuiTheme) -> bool {
+    theme == GuiTheme::Dark
+}
+
+fn resize_mode_label(mode: u8) -> &'static str {
+    match mode {
+        0 => "No resize",
+        1 => "By ratio",
+        2 => "By fixed size",
+        _ => "No resize",
+    }
+}
+
+fn resize_options_from_values(
+    mode: &str,
+    ratio: i32,
+    width: i32,
+    height: i32,
+    minimum_enabled: bool,
+    min_width: i32,
+    min_height: i32,
+) -> Result<TextureResizeOptions, String> {
+    match mode {
+        "No resize" => Ok(TextureResizeOptions::default()),
+        "By ratio" => Ok(TextureResizeOptions {
+            mode: 1,
+            ratio: u8::try_from(ratio).map_err(|error| format!("invalid resize ratio: {error}"))?,
+            min_width: if minimum_enabled {
+                u32::try_from(min_width)
+                    .map_err(|error| format!("invalid minimum resize width: {error}"))?
+            } else {
+                0
+            },
+            min_height: if minimum_enabled {
+                u32::try_from(min_height)
+                    .map_err(|error| format!("invalid minimum resize height: {error}"))?
+            } else {
+                0
+            },
+            ..TextureResizeOptions::default()
+        }),
+        "By fixed size" => Ok(TextureResizeOptions {
+            mode: 2,
+            width: u32::try_from(width)
+                .map_err(|error| format!("invalid resize width: {error}"))?,
+            height: u32::try_from(height)
+                .map_err(|error| format!("invalid resize height: {error}"))?,
+            ..TextureResizeOptions::default()
+        }),
+        other => Err(format!("Unsupported texture resize mode: {other}")),
+    }
+}
+
+fn set_default_resize_controls(window: &MainWindow, options: TextureResizeOptions) {
+    window.set_resize_mode(resize_mode_label(options.mode).into());
+    window.set_resize_ratio(i32::from(options.ratio.max(2)));
+    window.set_resize_width(if options.width == 0 {
+        2048
+    } else {
+        options.width.min(i32::MAX as u32) as i32
+    });
+    window.set_resize_height(if options.height == 0 {
+        2048
+    } else {
+        options.height.min(i32::MAX as u32) as i32
+    });
+    window.set_resize_min_enabled(options.min_width > 0 || options.min_height > 0);
+    window.set_resize_min_width(if options.min_width == 0 {
+        4
+    } else {
+        options.min_width.min(i32::MAX as u32) as i32
+    });
+    window.set_resize_min_height(if options.min_height == 0 {
+        4
+    } else {
+        options.min_height.min(i32::MAX as u32) as i32
+    });
+}
+
+fn set_rule_resize_controls(window: &MainWindow, options: TextureResizeOptions) {
+    window.set_rule_resize_mode(resize_mode_label(options.mode).into());
+    window.set_rule_resize_ratio(i32::from(options.ratio.max(2)));
+    window.set_rule_resize_width(if options.width == 0 {
+        2048
+    } else {
+        options.width.min(i32::MAX as u32) as i32
+    });
+    window.set_rule_resize_height(if options.height == 0 {
+        2048
+    } else {
+        options.height.min(i32::MAX as u32) as i32
+    });
+    window.set_rule_resize_min_enabled(options.min_width > 0 || options.min_height > 0);
+    window.set_rule_resize_min_width(if options.min_width == 0 {
+        4
+    } else {
+        options.min_width.min(i32::MAX as u32) as i32
+    });
+    window.set_rule_resize_min_height(if options.min_height == 0 {
+        4
+    } else {
+        options.min_height.min(i32::MAX as u32) as i32
+    });
+}
+
+fn archive_operation_from_label(label: &str) -> Option<ArchiveJobOperation> {
+    match label {
+        "None" => Some(ArchiveJobOperation::None),
+        "Create archive" => Some(ArchiveJobOperation::Create),
+        "Extract archives" => Some(ArchiveJobOperation::Extract),
+        _ => None,
+    }
+}
+
+fn archive_operation_label(operation: ArchiveJobOperation) -> &'static str {
+    match operation {
+        ArchiveJobOperation::None => "None",
+        ArchiveJobOperation::Create => "Create archive",
+        ArchiveJobOperation::Extract => "Extract archives",
+    }
+}
+
+fn run_stage_label(stage: manager::RunStage) -> &'static str {
+    match stage {
+        manager::RunStage::Preparing => "Preparing",
+        manager::RunStage::Extracting => "Extracting archives",
+        manager::RunStage::Processing => "Processing files",
+        manager::RunStage::Packing => "Creating archives",
+        manager::RunStage::Finished => "Finished",
+    }
+}
+
+fn run_report_details(report: &manager::RunReport) -> String {
+    let mut details = format!("Run results: {}", report.summary());
+    if !report.failures.is_empty() {
+        details.push_str("\n\nFailures:");
+        details.push_str(
+            &report
+                .failures
+                .iter()
+                .take(8)
+                .map(|failure| {
+                    format!(
+                        "\n• {} — {}",
+                        failure.path,
+                        failure.message.as_deref().unwrap_or("processing failed")
+                    )
+                })
+                .collect::<String>(),
+        );
+        if report.failed > 8 {
+            details.push_str(&format!("\n• … and {} more", report.failed - 8));
+        }
+    }
+    details
+}
+
+fn rule_impact_summary(preview: &manager::JobPreview, selected: Option<usize>) -> String {
+    let impacts = &preview.files.rule_impacts;
+    let Some(default_index) = impacts.len().checked_sub(1) else {
+        return "The file-rule impact preview is unavailable.".to_owned();
+    };
+    let index = selected.unwrap_or(default_index);
+    let Some(impact) = impacts.get(index) else {
+        return "The selected file rule is no longer available.".to_owned();
+    };
+    let shadowed = impact.matching_files.saturating_sub(impact.applied_files);
+    let mut summary = if index == default_index {
+        format!(
+            "Default settings apply to {} file(s).",
+            impact.applied_files
+        )
+    } else if impact.matching_files == 0 {
+        "No files in the selected input match this rule.".to_owned()
+    } else if impact.applied_files == 0 {
+        format!(
+            "This rule matches {} file(s), but earlier rules handle all of them.",
+            impact.matching_files
+        )
+    } else {
+        let mut summary = format!("This rule is used by {} file(s).", impact.applied_files);
+        if shadowed > 0 {
+            summary.push_str(&format!(
+                " It also matches {shadowed} file(s) handled by earlier rules."
+            ));
+        }
+        summary
+    };
+    if index != default_index
+        && let Some(default) = impacts.get(default_index)
+    {
+        summary.push_str(&format!(
+            "\nDefault settings apply to {} other file(s).",
+            default.applied_files
+        ));
+    }
+    if !impact.example_paths.is_empty() {
+        summary.push_str(&format!("\nExamples: {}", impact.example_paths.join(", ")));
+    }
+    if !impact.overridden_example_paths.is_empty() {
+        summary.push_str(&format!(
+            "\nAlso matched but overridden: {}",
+            impact.overridden_example_paths.join(", ")
+        ));
+    }
+    summary
+}
+
+fn selected_rule_index(window: &MainWindow) -> Option<usize> {
+    let label = window.get_selected_rule().to_string();
+    if label.is_empty() {
+        None
+    } else {
+        rule_from_label(window.get_profile_name().as_str(), &label)
+            .ok()
+            .map(|(index, _)| index)
+    }
+}
+
+fn update_sample_rule_preview(window: &MainWindow, sample: &str) {
+    if sample.trim().is_empty() {
+        window.set_sample_result("Enter a relative path to preview rule matching.".into());
+        return;
+    }
+    let profile = match profile::runtime_profile_for_name(window.get_profile_name().as_str()) {
+        Ok((_, profile)) => profile,
+        Err(error) => {
+            window.set_sample_result(error.into());
+            return;
+        }
+    };
+    match manager::explain_rule_for_path(&profile, sample, selected_rule_index(window)) {
+        Ok(explanation) => window.set_sample_result(explanation.into()),
+        Err(error) => window.set_sample_result(error.into()),
+    }
+}
+
+fn profile_names_model(names: Vec<String>) -> slint::ModelRc<SharedString> {
+    slint::ModelRc::new(slint::VecModel::from(
+        names
+            .into_iter()
+            .map(SharedString::from)
+            .collect::<Vec<_>>(),
+    ))
+}
+
+fn set_profile_names(window: &MainWindow, names: Vec<String>) {
+    window.set_profiles(profile_names_model(names));
+}
+
+fn gui_profiles_for_mode(mode: GuiMode) -> Result<Vec<String>, String> {
+    let names = profile::profile_names_for_gui()?;
+    if mode != GuiMode::QuickOptimize {
+        return Ok(names);
+    }
+    let quick_profiles = names
+        .iter()
+        .filter(|name| matches!(name.as_str(), "SLE" | "SSE"))
+        .cloned()
+        .collect::<Vec<_>>();
+    Ok(if quick_profiles.is_empty() {
+        names
+    } else {
+        quick_profiles
+    })
+}
+
+fn startup_gui_mode(preferences: &GuiPreferences) -> GuiMode {
+    if preferences.remember_mode {
+        preferences.mode
+    } else {
+        GuiMode::QuickOptimize
+    }
+}
+
+fn gui_preferences_from_window(window: &MainWindow) -> Result<GuiPreferences, String> {
+    let mode_label = window.get_gui_mode().to_string();
+    let mode = gui_mode_from_label(&mode_label)
+        .ok_or_else(|| format!("Unsupported GUI mode: {mode_label}"))?;
+    let selected_pattern = if mode != GuiMode::Advanced {
+        profile::gui_preferences_for_gui()?.selected_pattern
+    } else if window.get_selected_rule().is_empty() {
+        "*".to_owned()
+    } else {
+        selected_rule(window)?.1.pattern
+    };
+    Ok(GuiPreferences {
+        mode,
+        remember_mode: window.get_remember_gui_mode(),
+        theme: gui_theme_from_toggle(window.get_dark_theme()),
+        selected_pattern,
+    })
+}
+
+fn save_gui_preferences(window: &MainWindow) -> Result<(), String> {
+    profile::save_gui_preferences_for_gui(gui_preferences_from_window(window)?)
+}
+
+fn reset_selected_rule_preference(window: &MainWindow) -> Result<(), String> {
+    let mut preferences = gui_preferences_from_window(window)?;
+    preferences.selected_pattern = "*".to_owned();
+    profile::save_gui_preferences_for_gui(preferences)
+}
+
+fn restore_rule_context(window: &MainWindow, pattern: &str) -> Result<(), String> {
+    if pattern.is_empty() || pattern == "*" {
+        return show_selected_rule(window, DEFAULT_RULE_CONTEXT);
+    }
+    let rules = profile::file_rules_for_gui(window.get_profile_name().as_str())?;
+    if let Some((index, rule)) = rules
+        .iter()
+        .enumerate()
+        .find(|(_, rule)| rule.pattern == pattern)
+    {
+        select_rule(window, index, rule)
+    } else {
+        show_selected_rule(window, DEFAULT_RULE_CONTEXT)
+    }
+}
+
+fn activate_gui_mode(window: &MainWindow, label: &str) -> Result<(), String> {
+    let mode =
+        gui_mode_from_label(label).ok_or_else(|| format!("Unsupported GUI mode: {label}"))?;
+    let previous_preferences = profile::gui_preferences_for_gui()?;
+    let current = window.get_profile_name().to_string();
+    let persisted = profile::current_profile_name_for_gui()?;
+    let profiles = gui_profiles_for_mode(mode)?;
+    set_profile_names(window, profiles.clone());
+    window.set_gui_mode(gui_mode_label(mode).into());
+    let selected = if mode != GuiMode::QuickOptimize && profiles.contains(&persisted) {
+        persisted
+    } else if profiles.contains(&current) {
+        current.clone()
+    } else if mode == GuiMode::QuickOptimize && profiles.iter().any(|name| name == "SSE") {
+        "SSE".to_owned()
+    } else {
+        profiles
+            .first()
+            .cloned()
+            .ok_or_else(|| "No profiles are available for this GUI mode.".to_owned())?
+    };
+    if selected != current {
+        window.set_profile_name(selected.as_str().into());
+        window.set_profile_save_name(selected.as_str().into());
+        apply_profile_defaults(window, &selected)?;
+        refresh_rules(window)?;
+    }
+    if mode == GuiMode::Advanced {
+        restore_rule_context(window, &previous_preferences.selected_pattern)?;
+    } else {
+        show_selected_rule(window, DEFAULT_RULE_CONTEXT)?;
+    }
+    save_gui_preferences(window)?;
+    window.set_status_message(format!("Switched to {label} mode.").into());
+    Ok(())
+}
+
+fn rule_label(index: usize, rule: &FileRule) -> String {
+    let syntax = match rule.kind {
+        FilePatternKind::Glob => "glob",
+        FilePatternKind::RegularExpression => "regex",
+    };
+    format!("{:02}. {syntax} · {}", index + 1, rule.pattern)
+}
+
+fn set_rule_list(window: &MainWindow, rules: &[FileRule]) {
+    let labels = rules
+        .iter()
+        .enumerate()
+        .map(|(index, rule)| SharedString::from(rule_label(index, rule)))
+        .collect::<Vec<_>>();
+    let mut contexts = vec![SharedString::from(DEFAULT_RULE_CONTEXT)];
+    contexts.extend(labels.iter().cloned());
+    window.set_profile_rules(ModelRc::new(VecModel::from(labels)));
+    window.set_rule_contexts(ModelRc::new(VecModel::from(contexts)));
+}
+
+fn refresh_rules(window: &MainWindow) -> Result<Vec<FileRule>, String> {
+    let profile_name = window.get_profile_name().to_string();
+    let rules = profile::file_rules_for_gui(&profile_name)?;
+    set_rule_list(window, &rules);
+    Ok(rules)
+}
+
+fn rule_from_label(profile_name: &str, selected: &str) -> Result<(usize, FileRule), String> {
+    let (ordinal, _) = selected
+        .split_once(". ")
+        .ok_or_else(|| "Select a file rule first.".to_owned())?;
+    let index = ordinal
+        .parse::<usize>()
+        .map_err(|error| format!("Invalid selected rule number: {error}"))?;
+    let zero_based = index
+        .checked_sub(1)
+        .ok_or_else(|| "Select a rule with a valid order number.".to_owned())?;
+    let rules = profile::file_rules_for_gui(profile_name)?;
+    let rule = rules
+        .get(zero_based)
+        .cloned()
+        .ok_or_else(|| "Selected rule is no longer in this profile.".to_owned())?;
+    if rule_label(zero_based, &rule) != selected {
+        return Err("The selected rule changed. Select it again.".to_owned());
+    }
+    Ok((zero_based, rule))
+}
+
+fn selected_rule(window: &MainWindow) -> Result<(usize, FileRule), String> {
+    rule_from_label(
+        window.get_profile_name().as_str(),
+        window.get_selected_rule().as_str(),
+    )
+}
+
+fn select_rule(window: &MainWindow, index: usize, rule: &FileRule) -> Result<(), String> {
+    let label = rule_label(index, rule);
+    window.set_selected_rule(label.clone().into());
+    window.set_settings_context(label.into());
+    window.set_rule_pattern(rule.pattern.as_str().into());
+    window.set_rule_kind(
+        match rule.kind {
+            FilePatternKind::Glob => "Glob",
+            FilePatternKind::RegularExpression => "Regular expression",
+        }
+        .into(),
+    );
+    let details = profile::file_rule_options_for_gui(window.get_profile_name().as_str(), rule)?;
+    let options = details.options;
+    window.set_rule_pack(options.pack);
+    window.set_rule_optimize_meshes(options.optimize_meshes);
+    window.set_rule_optimize_textures(options.optimize_textures);
+    window.set_rule_convert_animations(options.convert_animations);
+    window.set_rule_compress_textures(options.compress_textures);
+    window.set_rule_generate_mipmaps(options.generate_mipmaps);
+    window.set_rule_rename_texture_references(options.rename_texture_references);
+    window.set_rule_optimize_mesh_data(options.optimize_mesh_data);
+    set_rule_resize_controls(window, options.texture_resize);
+    window.set_rule_resize_summary(details.texture_resize_summary.into());
+    Ok(())
+}
+
+fn rule_from_editor(window: &MainWindow) -> Result<FileRule, String> {
+    let kind_label = window.get_rule_kind().to_string();
+    match kind_label.as_str() {
+        "Folder + extension" => {
+            let folder = window
+                .get_rule_folder()
+                .trim()
+                .trim_matches(|character| character == '/' || character == '\\')
+                .to_owned();
+            let mut extension = window.get_rule_extension().trim().to_owned();
+            if extension.is_empty() {
+                return Err("Enter a file extension, such as .dds.".to_owned());
+            }
+            if !extension.starts_with('.') {
+                extension.insert(0, '.');
+            }
+            let pattern = if folder.is_empty() {
+                format!("*{extension}")
+            } else {
+                format!("{folder}/*{extension}")
+            };
+            Ok(FileRule {
+                pattern,
+                kind: FilePatternKind::Glob,
+            })
+        }
+        "Glob" | "Regular expression" => {
+            let pattern = window.get_rule_pattern().trim().to_owned();
+            if pattern.is_empty() {
+                return Err("Enter a glob or regular-expression pattern.".to_owned());
+            }
+            Ok(FileRule {
+                pattern,
+                kind: if kind_label == "Glob" {
+                    FilePatternKind::Glob
+                } else {
+                    FilePatternKind::RegularExpression
+                },
+            })
+        }
+        _ => Err(format!("Unsupported file pattern editor: {kind_label}")),
+    }
+}
+
+fn add_rule(window: &MainWindow) -> Result<(), String> {
+    let rule = rule_from_editor(window)?;
+    let rules = profile::add_file_rule_for_gui(window.get_profile_name().as_str(), rule)?;
+    set_rule_list(window, &rules);
+    if let Some((index, last)) = rules.iter().enumerate().next_back() {
+        select_rule(window, index, last)?;
+    }
+    Ok(())
+}
+
+fn edit_selected_rule(window: &MainWindow) -> Result<(), String> {
+    let (_, old_rule) = selected_rule(window)?;
+    let new_rule = rule_from_editor(window)?;
+    let rules = profile::update_file_rule_for_gui(
+        window.get_profile_name().as_str(),
+        &old_rule,
+        new_rule.clone(),
+    )?;
+    set_rule_list(window, &rules);
+    if let Some((index, updated)) = rules
+        .iter()
+        .enumerate()
+        .find(|(_, rule)| **rule == new_rule)
+    {
+        select_rule(window, index, updated)?;
+    }
+    Ok(())
+}
+
+fn move_selected_rule(window: &MainWindow, direction: RuleMove) -> Result<(), String> {
+    let (_, rule) = selected_rule(window)?;
+    let rules =
+        profile::move_file_rule_for_gui(window.get_profile_name().as_str(), &rule, direction)?;
+    set_rule_list(window, &rules);
+    if let Some((index, selected)) = rules.iter().enumerate().find(|(_, item)| *item == &rule) {
+        select_rule(window, index, selected)?;
+    }
+    Ok(())
+}
+
+fn delete_selected_rule(window: &MainWindow) -> Result<(), String> {
+    let (_, rule) = selected_rule(window)?;
+    let rules = profile::delete_file_rule_for_gui(window.get_profile_name().as_str(), &rule)?;
+    set_rule_list(window, &rules);
+    window.set_selected_rule("".into());
+    show_selected_rule(window, DEFAULT_RULE_CONTEXT)?;
+    window
+        .set_status_message("Rule removed. The profile default remains the final fallback.".into());
+    Ok(())
+}
+
+fn show_selected_rule(window: &MainWindow, label: &str) -> Result<(), String> {
+    if label == DEFAULT_RULE_CONTEXT {
+        window.set_selected_rule("".into());
+        window.set_settings_context(DEFAULT_RULE_CONTEXT.into());
+        let defaults = profile::profile_defaults_for_gui(window.get_profile_name().as_str())?;
+        window.set_rule_pack(defaults.operations.pack);
+        window
+            .set_rule_optimize_meshes(defaults.operations.assets.contains(&AssetOperation::Meshes));
+        window.set_rule_optimize_textures(
+            defaults
+                .operations
+                .assets
+                .contains(&AssetOperation::Textures),
+        );
+        window.set_rule_convert_animations(
+            defaults
+                .operations
+                .assets
+                .contains(&AssetOperation::Animations),
+        );
+        window.set_rule_compress_textures(defaults.operations.compress_textures);
+        window.set_rule_generate_mipmaps(defaults.operations.generate_mipmaps);
+        window.set_rule_rename_texture_references(defaults.operations.rename_texture_references);
+        window.set_rule_optimize_mesh_data(defaults.operations.optimize_mesh_data);
+        set_rule_resize_controls(window, defaults.texture_resize);
+        window.set_rule_resize_summary(defaults.texture_resize_summary.into());
+        return Ok(());
+    }
+    let (index, rule) = rule_from_label(window.get_profile_name().as_str(), label)?;
+    select_rule(window, index, &rule)
+}
+
+fn save_selected_rule_options(window: &MainWindow) -> Result<(), String> {
+    if window.get_selected_rule().is_empty() {
+        return Ok(());
+    }
+    let (_, rule) = selected_rule(window)?;
+    profile::update_file_rule_options_for_gui(
+        window.get_profile_name().as_str(),
+        &rule,
+        profile::FileRuleOptions {
+            pack: window.get_rule_pack(),
+            optimize_meshes: window.get_rule_optimize_meshes(),
+            optimize_textures: window.get_rule_optimize_textures(),
+            convert_animations: window.get_rule_convert_animations(),
+            compress_textures: window.get_rule_compress_textures(),
+            generate_mipmaps: window.get_rule_generate_mipmaps(),
+            rename_texture_references: window.get_rule_rename_texture_references(),
+            optimize_mesh_data: window.get_rule_optimize_mesh_data(),
+            texture_resize: resize_options_from_values(
+                window.get_rule_resize_mode().as_str(),
+                window.get_rule_resize_ratio(),
+                window.get_rule_resize_width(),
+                window.get_rule_resize_height(),
+                window.get_rule_resize_min_enabled(),
+                window.get_rule_resize_min_width(),
+                window.get_rule_resize_min_height(),
+            )?,
+        },
+    )
+}
+
+fn apply_profile_defaults(window: &MainWindow, name: &str) -> Result<(), String> {
+    let defaults = profile::profile_defaults_for_gui(name)?;
+    window.set_selected_rule("".into());
+    window.set_settings_context(DEFAULT_RULE_CONTEXT.into());
+    window.set_target_game(game_label(defaults.target_game).into());
+    window.set_archive_operation(archive_operation_label(defaults.operations.archive).into());
+    window.set_dry_run(defaults.dry_run);
+    window.set_pack_by_default(defaults.operations.pack);
+    window.set_input_folder(defaults.input_path.into());
+    window.set_several_mods(defaults.several_mods);
+    window.set_scope_mode(if defaults.several_mods {
+        "Several mods".into()
+    } else {
+        "One mod".into()
+    });
+    window.set_include_meshes(defaults.operations.assets.contains(&AssetOperation::Meshes));
+    window.set_include_textures(
+        defaults
+            .operations
+            .assets
+            .contains(&AssetOperation::Textures),
+    );
+    window.set_include_animations(
+        defaults
+            .operations
+            .assets
+            .contains(&AssetOperation::Animations),
+    );
+    window.set_compress_textures(defaults.operations.compress_textures);
+    window.set_generate_mipmaps(defaults.operations.generate_mipmaps);
+    window.set_rename_texture_references(defaults.operations.rename_texture_references);
+    window.set_optimize_mesh_data(defaults.operations.optimize_mesh_data);
+    window.set_compress_archives(defaults.operations.compress_archives);
+    window.set_make_dummy_plugins(defaults.operations.make_dummy_plugins);
+    window.set_make_overrides(defaults.operations.make_overrides);
+    set_default_resize_controls(window, defaults.texture_resize);
+    window.set_texture_resize_summary(
+        format!(
+            "Default texture resize: {}",
+            defaults.texture_resize_summary
+        )
+        .into(),
+    );
+    window.set_remove_packed_files(defaults.operations.remove_packed_files);
+    window.set_profile_save_name(name.into());
+    Ok(())
+}
+
+fn direct_child_mod_folders(parent: &Path) -> Result<Vec<PathBuf>, String> {
+    let entries = fs::read_dir(parent).map_err(|error| {
+        format!(
+            "Failed to inspect parent folder {}: {error}",
+            parent.display()
+        )
+    })?;
+    let mut folders = Vec::new();
+    for entry in entries {
+        let entry = entry
+            .map_err(|error| format!("Failed to read an entry in {}: {error}", parent.display()))?;
+        if entry
+            .file_type()
+            .map_err(|error| format!("Failed to inspect {}: {error}", entry.path().display()))?
+            .is_dir()
+        {
+            folders.push(entry.path());
+        }
+    }
+    folders.sort();
+    Ok(folders)
+}
+
+fn mod_folder_choices(window: &MainWindow) -> Vec<ModFolderChoice> {
+    let model = window.get_mod_folder_options();
+    (0..model.row_count())
+        .filter_map(|index| model.row_data(index))
+        .collect()
+}
+
+fn set_mod_folder_choices(window: &MainWindow, choices: Vec<ModFolderChoice>) {
+    window.set_mod_folder_options(ModelRc::new(VecModel::from(choices)));
+}
+
+fn selected_mod_folder_paths(window: &MainWindow) -> Vec<PathBuf> {
+    mod_folder_choices(window)
+        .into_iter()
+        .filter(|choice| choice.selected)
+        .map(|choice| PathBuf::from(choice.path.to_string()))
+        .collect()
+}
+
+fn scope_for_input(
+    input: &str,
+    several_mods: bool,
+    selected_children: Option<Vec<PathBuf>>,
+) -> Result<JobScope, String> {
+    let path = PathBuf::from(input.trim());
+    if path.as_os_str().is_empty() {
+        return Err("Choose an input folder first.".to_owned());
+    }
+    if !path.is_dir() {
+        return Err(format!("Input folder does not exist: {}", path.display()));
+    }
+    if !several_mods {
+        return Ok(JobScope::SingleMod(path));
+    }
+
+    let available = direct_child_mod_folders(&path)?;
+    let folders = match selected_children {
+        Some(selected) => available
+            .iter()
+            .filter(|folder| selected.contains(*folder))
+            .cloned()
+            .collect(),
+        None => available.clone(),
+    };
+    if folders.is_empty() {
+        return Err(if available.is_empty() {
+            format!(
+                "No mod folders were found directly inside {}.",
+                path.display()
+            )
+        } else {
+            "Select at least one mod folder from the parent folder.".to_owned()
+        });
+    }
+    Ok(JobScope::ParentWithModFolders {
+        parent: path,
+        folders,
+    })
+}
+
+fn operations_from_window(window: &MainWindow) -> Result<JobOperations, String> {
+    let archive_label = window.get_archive_operation().to_string();
+    let archive = archive_operation_from_label(&archive_label)
+        .ok_or_else(|| format!("Unsupported archive operation: {archive_label}"))?;
+
+    let mut assets = std::collections::BTreeSet::new();
+    if window.get_include_meshes() {
+        assets.insert(AssetOperation::Meshes);
+    }
+    if window.get_include_textures() {
+        assets.insert(AssetOperation::Textures);
+    }
+    if window.get_include_animations() {
+        assets.insert(AssetOperation::Animations);
+    }
+    Ok(JobOperations {
+        assets,
+        archive,
+        dry_run: window.get_dry_run(),
+        pack: window.get_pack_by_default(),
+        remove_packed_files: window.get_remove_packed_files(),
+        compress_textures: window.get_compress_textures(),
+        generate_mipmaps: window.get_generate_mipmaps(),
+        rename_texture_references: window.get_rename_texture_references(),
+        optimize_mesh_data: window.get_optimize_mesh_data(),
+        compress_archives: window.get_compress_archives(),
+        make_dummy_plugins: window.get_make_dummy_plugins(),
+        make_overrides: window.get_make_overrides(),
+        texture_resize: resize_options_from_values(
+            window.get_resize_mode().as_str(),
+            window.get_resize_ratio(),
+            window.get_resize_width(),
+            window.get_resize_height(),
+            window.get_resize_min_enabled(),
+            window.get_resize_min_width(),
+            window.get_resize_min_height(),
+        )?,
+    })
+}
+
+fn make_job(window: &MainWindow) -> Result<JobDraft, String> {
+    if !window.get_selected_rule().is_empty() {
+        save_selected_rule_options(window)?;
+    }
+    update_scope_summary(window);
+    let target_label = window.get_target_game().to_string();
+    let target_game = game_from_label(&target_label)
+        .ok_or_else(|| format!("Unsupported target game: {target_label}"))?;
+    let operations = operations_from_window(window)?;
+    let task = match operations.archive {
+        ArchiveJobOperation::None => TaskKind::PrepareAssets,
+        ArchiveJobOperation::Create => TaskKind::CreateArchive,
+        ArchiveJobOperation::Extract => TaskKind::ExtractArchive,
+    };
+
+    let profile_name = window.get_profile_name().to_string();
+    if profile_name.trim().is_empty() {
+        return Err("Choose a profile before continuing.".to_owned());
+    }
+
+    Ok(JobDraft {
+        task,
+        profile_name,
+        scope: scope_for_input(
+            window.get_input_folder().as_str(),
+            window.get_several_mods(),
+            window
+                .get_several_mods()
+                .then(|| selected_mod_folder_paths(window)),
+        )?,
+        target_game,
+        dry_run: window.get_dry_run(),
+        operations,
+    })
+}
+
+fn runtime_profile(job: &JobDraft) -> Result<crate::RuntimeProfile, String> {
+    profile::runtime_profile_for_job(&job.profile_name, job.target_game, job.operations.clone())
+}
+
+fn update_scope_summary(window: &MainWindow) {
+    let input = window.get_input_folder().to_string();
+    if !window.get_several_mods() {
+        set_mod_folder_choices(window, Vec::new());
+        match scope_for_input(&input, false, None) {
+            Ok(scope) => window.set_included_mods_summary(scope.summary().into()),
+            Err(error) => window.set_included_mods_summary(error.into()),
+        }
+        return;
+    }
+
+    let parent = PathBuf::from(input.trim());
+    if parent.as_os_str().is_empty() || !parent.is_dir() {
+        set_mod_folder_choices(window, Vec::new());
+        window.set_included_mods_summary("Choose a parent folder first.".into());
+        return;
+    }
+    let available = match direct_child_mod_folders(&parent) {
+        Ok(folders) => folders,
+        Err(error) => {
+            set_mod_folder_choices(window, Vec::new());
+            window.set_included_mods_summary(error.into());
+            return;
+        }
+    };
+    let current = mod_folder_choices(window);
+    let current_paths = current
+        .iter()
+        .map(|choice| PathBuf::from(choice.path.to_string()))
+        .collect::<Vec<_>>();
+    let preserve_selection = current_paths == available;
+    let selection = current
+        .into_iter()
+        .map(|choice| (choice.path.to_string(), choice.selected))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    let choices = available
+        .iter()
+        .map(|folder| {
+            let full_path = folder.to_string_lossy().to_string();
+            let name = folder
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_string();
+            ModFolderChoice {
+                path: full_path.clone().into(),
+                name: name.into(),
+                selected: if preserve_selection {
+                    selection.get(&full_path).copied().unwrap_or(true)
+                } else {
+                    true
+                },
+            }
+        })
+        .collect::<Vec<_>>();
+    set_mod_folder_choices(window, choices);
+    match scope_for_input(&input, true, Some(selected_mod_folder_paths(window))) {
+        Ok(scope) => window.set_included_mods_summary(scope.summary().into()),
+        Err(error) => window.set_included_mods_summary(error.into()),
+    }
+}
+
+fn toggle_mod_folder(window: &MainWindow, path: &str) {
+    let mut choices = mod_folder_choices(window);
+    if let Some(choice) = choices.iter_mut().find(|choice| choice.path == path) {
+        choice.selected = !choice.selected;
+    }
+    set_mod_folder_choices(window, choices);
+    update_scope_summary(window);
+}
+
+fn launch_preview(window: &MainWindow, sender: &Sender<UiEvent>) {
+    let job = match make_job(window) {
+        Ok(job) => job,
+        Err(error) => {
+            window.set_status_message(error.into());
+            return;
+        }
+    };
+    let runtime_profile = match runtime_profile(&job) {
+        Ok(profile) => profile,
+        Err(error) => {
+            window.set_status_message(error.into());
+            return;
+        }
+    };
+    let input_paths = job.scope.folders();
+    window.set_included_mods_summary(job.scope.summary().into());
+    window.set_busy(true);
+    window.set_progress_fraction(0.0);
+    window.set_status_message(format!("Building the {} preview…", task_label(job.task)).into());
+    let sender = sender.clone();
+    thread::spawn(move || {
+        let result = manager::preview_job(&input_paths, &runtime_profile);
+        let _ = sender.send(UiEvent::PreviewFinished(result));
+    });
+}
+
+fn schedule_preview(timer: &Timer, window: slint::Weak<MainWindow>, sender: Sender<UiEvent>) {
+    timer.start(
+        TimerMode::SingleShot,
+        Duration::from_millis(350),
+        move || {
+            if let Some(window) = window.upgrade()
+                && !window.get_busy()
+            {
+                launch_preview(&window, &sender);
+            }
+        },
+    );
+}
+
+fn launch_run(window: &MainWindow, sender: &Sender<UiEvent>) {
+    let job = match make_job(window) {
+        Ok(job) => job,
+        Err(error) => {
+            window.set_status_message(error.into());
+            return;
+        }
+    };
+    if let Err(error) = profile::save_profile_for_job(
+        &job.profile_name,
+        &job.profile_name,
+        job.target_game,
+        job.operations.clone(),
+        window.get_input_folder().as_str(),
+        window.get_several_mods(),
+    ) {
+        window.set_status_message(error.into());
+        return;
+    }
+    let runtime_profile = match runtime_profile(&job) {
+        Ok(profile) => profile,
+        Err(error) => {
+            window.set_status_message(error.into());
+            return;
+        }
+    };
+    let input_paths = job.scope.folders();
+    window.set_included_mods_summary(job.scope.summary().into());
+    window.set_busy(true);
+    window.set_progress_fraction(0.0);
+    window.set_status_message(format!("Building a final {} preview…", task_label(job.task)).into());
+    window.set_processing_summary("Checking the final processing plan before confirmation…".into());
+    let sender = sender.clone();
+    thread::spawn(move || {
+        let result = manager::preview_job(&input_paths, &runtime_profile);
+        let _ = sender.send(UiEvent::RunPreviewReady {
+            result,
+            job,
+            input_paths,
+            runtime_profile,
+        });
+    });
+}
+
+fn save_profile(window: &MainWindow) {
+    if let Err(error) = save_selected_rule_options(window) {
+        window.set_status_message(error.into());
+        return;
+    }
+    let target_label = window.get_target_game().to_string();
+    let target_game = match game_from_label(&target_label) {
+        Some(game) => game,
+        None => {
+            window.set_status_message(format!("Unsupported target game: {target_label}").into());
+            return;
+        }
+    };
+    let operations = match operations_from_window(window) {
+        Ok(operations) => operations,
+        Err(error) => {
+            window.set_status_message(error.into());
+            return;
+        }
+    };
+    let new_name = window.get_profile_save_name().to_string();
+    match profile::save_profile_for_job(
+        &new_name,
+        window.get_profile_name().as_str(),
+        target_game,
+        operations,
+        window.get_input_folder().as_str(),
+        window.get_several_mods(),
+    ) {
+        Ok(names) => {
+            set_profile_names(window, names);
+            window.set_profile_name(new_name.clone().into());
+            window.set_profile_save_name(new_name.into());
+            window.set_selected_rule("".into());
+            if let Err(error) = refresh_rules(window) {
+                window.set_status_message(error.into());
+                return;
+            }
+            if let Err(error) = show_selected_rule(window, DEFAULT_RULE_CONTEXT) {
+                window.set_status_message(error.into());
+                return;
+            }
+            if let Err(error) = reset_selected_rule_preference(window) {
+                window.set_status_message(error.into());
+                return;
+            }
+            window.set_status_message(
+                "Profile saved with the current input folder and one/several-mod scope. Child selections apply to this run only.".into(),
+            );
+        }
+        Err(error) => window.set_status_message(error.into()),
+    }
+}
+
+fn delete_profile(window: &MainWindow) {
+    let name = window.get_profile_name().to_string();
+    if message_box_yes_no(
+        "Delete CAO profile",
+        &format!("Delete the saved profile '{name}'?"),
+        MessageBoxIcon::Warning,
+        YesNo::No,
+    ) != YesNo::Yes
+    {
+        return;
+    }
+    match profile::delete_profile_for_gui(&name) {
+        Ok(names) => {
+            set_profile_names(window, names.clone());
+            if let Some(first) = names.first() {
+                if let Err(error) = profile::select_profile_for_gui(first) {
+                    window.set_status_message(error.into());
+                    return;
+                }
+                window.set_profile_name(first.as_str().into());
+                window.set_profile_save_name(first.as_str().into());
+                if let Err(error) = apply_profile_defaults(window, first) {
+                    window.set_status_message(error.into());
+                    return;
+                }
+                if let Err(error) = refresh_rules(window) {
+                    window.set_status_message(error.into());
+                    return;
+                }
+                if let Err(error) = show_selected_rule(window, DEFAULT_RULE_CONTEXT) {
+                    window.set_status_message(error.into());
+                    return;
+                }
+                if let Err(error) = reset_selected_rule_preference(window) {
+                    window.set_status_message(error.into());
+                    return;
+                }
+            }
+            window.set_status_message(format!("Profile '{name}' deleted.").into());
+        }
+        Err(error) => window.set_status_message(error.into()),
+    }
+}
+
+fn choose_folder(window: &MainWindow) {
+    let initial = window.get_input_folder().to_string();
+    if let Some(path) = tinyfiledialogs::select_folder_dialog("Choose a mod folder", &initial) {
+        window.set_input_folder(path.into());
+        update_scope_summary(window);
+    }
+}
+
+fn open_external_url(url: &str) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    let mut command = {
+        let mut command = Command::new("rundll32");
+        command.arg("url.dll,FileProtocolHandler");
+        command
+    };
+    #[cfg(target_os = "macos")]
+    let mut command = Command::new("open");
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut command = Command::new("xdg-open");
+
+    command
+        .arg(url)
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| format!("Failed to open {url}: {error}"))
+}
+
+fn open_local_path(path: &Path) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    let mut command = Command::new("explorer");
+    #[cfg(target_os = "macos")]
+    let mut command = Command::new("open");
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut command = Command::new("xdg-open");
+
+    command
+        .arg(path)
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| format!("Failed to open {}: {error}", path.display()))
+}
+
+fn import_profile(window: &MainWindow) -> Result<(), String> {
+    let Some(path) = tinyfiledialogs::open_file_dialog(
+        "Import CAO profile",
+        "",
+        Some((&["*.json"], "CAO profiles (*.json)")),
+    ) else {
+        return Ok(());
+    };
+    let (name, _) = profile::import_profile_for_gui(Path::new(&path))?;
+    let mode = gui_mode_from_label(window.get_gui_mode().as_str())
+        .ok_or_else(|| "Unsupported GUI mode.".to_owned())?;
+    set_profile_names(window, gui_profiles_for_mode(mode)?);
+    window.set_profile_name(name.as_str().into());
+    window.set_profile_save_name(name.as_str().into());
+    apply_profile_defaults(window, &name)?;
+    refresh_rules(window)?;
+    show_selected_rule(window, DEFAULT_RULE_CONTEXT)?;
+    reset_selected_rule_preference(window)?;
+    window.set_status_message(format!("Imported profile '{name}'.").into());
+    Ok(())
+}
+
+fn export_profile(window: &MainWindow) -> Result<(), String> {
+    let name = window.get_profile_name().to_string();
+    let default_path = format!("{name}.json");
+    let Some(path) = tinyfiledialogs::save_file_dialog_with_filter(
+        "Export CAO profile",
+        &default_path,
+        &["*.json"],
+        "CAO profiles (*.json)",
+    ) else {
+        return Ok(());
+    };
+    profile::export_profile_for_gui(&name, Path::new(&path))?;
+    window.set_status_message(format!("Exported profile '{name}'.").into());
+    Ok(())
+}
+
+fn task_changed(window: &MainWindow, label: &str) {
+    let Some(task) = task_from_label(label) else {
+        window.set_status_message(format!("Unsupported task choice: {label}").into());
+        return;
+    };
+    window.set_task(task_label(task).into());
+    match task {
+        TaskKind::PrepareAssets => {
+            window.set_archive_operation(archive_operation_label(ArchiveJobOperation::None).into());
+            window.set_include_meshes(true);
+            window.set_include_textures(true);
+            window.set_include_animations(true);
+        }
+        TaskKind::ExtractArchive => {
+            window.set_archive_operation(
+                archive_operation_label(ArchiveJobOperation::Extract).into(),
+            );
+            window.set_include_meshes(false);
+            window.set_include_textures(false);
+            window.set_include_animations(false);
+        }
+        TaskKind::CreateArchive => {
+            window
+                .set_archive_operation(archive_operation_label(ArchiveJobOperation::Create).into());
+            window.set_include_meshes(false);
+            window.set_include_textures(false);
+            window.set_include_animations(false);
+        }
+        TaskKind::Custom => {}
+    }
+}
+
+fn handle_events(
+    window: &slint::Weak<MainWindow>,
+    receiver: &Receiver<UiEvent>,
+    sender: &Sender<UiEvent>,
+    current_preview: &Rc<RefCell<Option<manager::JobPreview>>>,
+    live_report: &Rc<RefCell<manager::RunReport>>,
+) {
+    for event in receiver.try_iter() {
+        let Some(window) = window.upgrade() else {
+            return;
+        };
+        match event {
+            UiEvent::PreviewFinished(Ok(preview)) => {
+                window.set_preview_summary(preview.file_summary().into());
+                window.set_preview_details(preview.file_details().into());
+                window.set_processing_summary(preview.processing_summary().into());
+                window.set_impact_summary(preview.impact_summary().into());
+                window.set_rule_impact_summary(
+                    rule_impact_summary(&preview, selected_rule_index(&window)).into(),
+                );
+                window.set_example_paths(slint::ModelRc::new(slint::VecModel::from(
+                    preview
+                        .example_paths()
+                        .into_iter()
+                        .map(SharedString::from)
+                        .collect::<Vec<_>>(),
+                )));
+                window.set_selected_rule_summary(
+                    "Select an example path to see why its rule wins.".into(),
+                );
+                *current_preview.borrow_mut() = Some(preview);
+                window.set_busy(false);
+                window.set_status_message("Preview updated from CAO's processing rules.".into());
+            }
+            UiEvent::PreviewFinished(Err(error)) => {
+                window.set_processing_summary(format!("Preview failed: {error}").into());
+                window.set_busy(false);
+                window.set_status_message("Preview failed; no files were changed.".into());
+            }
+            UiEvent::RunPreviewReady {
+                result: Err(error), ..
+            } => {
+                window.set_processing_summary(format!("Run was not started: {error}").into());
+                window.set_busy(false);
+                window.set_progress_fraction(0.0);
+                window.set_status_message("Final preview failed; no files were changed.".into());
+            }
+            UiEvent::RunPreviewReady {
+                result: Ok(preview),
+                job,
+                input_paths,
+                runtime_profile,
+            } => {
+                window.set_preview_summary(preview.file_summary().into());
+                window.set_preview_details(preview.file_details().into());
+                window.set_processing_summary(preview.processing_summary().into());
+                window.set_impact_summary(preview.impact_summary().into());
+                window.set_rule_impact_summary(
+                    rule_impact_summary(&preview, selected_rule_index(&window)).into(),
+                );
+                window.set_example_paths(slint::ModelRc::new(slint::VecModel::from(
+                    preview
+                        .example_paths()
+                        .into_iter()
+                        .map(SharedString::from)
+                        .collect::<Vec<_>>(),
+                )));
+                window.set_selected_rule_summary(
+                    "Select an example path to see why its rule wins.".into(),
+                );
+                *current_preview.borrow_mut() = Some(preview.clone());
+
+                let operations = job
+                    .operations
+                    .assets
+                    .iter()
+                    .map(|operation| match operation {
+                        AssetOperation::Meshes => "meshes",
+                        AssetOperation::Textures => "textures",
+                        AssetOperation::Animations => "animations",
+                    })
+                    .chain(std::iter::once(match job.operations.archive {
+                        ArchiveJobOperation::None => "no archive operation",
+                        ArchiveJobOperation::Create => "create BSA archive(s)",
+                        ArchiveJobOperation::Extract => "extract BSA archives",
+                    }))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let review = format!(
+                    "Task: {}\nProfile: {}\nTarget: {}\n{}\nMode: {}\nOperations: {}\n\n{}\n\n{}\n\nSide effects:\n{}\n\nStart processing?",
+                    task_label(job.task),
+                    job.profile_name,
+                    game_label(job.target_game),
+                    job.scope.summary(),
+                    if job.dry_run {
+                        "Dry run (no writes)"
+                    } else {
+                        "Apply changes"
+                    },
+                    operations,
+                    preview.file_summary(),
+                    preview.processing_summary(),
+                    preview.impact_summary()
+                );
+                if message_box_yes_no(
+                    "Review CAO job",
+                    &review,
+                    MessageBoxIcon::Warning,
+                    YesNo::No,
+                ) != YesNo::Yes
+                {
+                    window.set_busy(false);
+                    window.set_progress_fraction(0.0);
+                    window
+                        .set_status_message("Run canceled. The preview is still available.".into());
+                    continue;
+                }
+
+                window.set_progress_fraction(0.0);
+                window.set_processing_summary(
+                    "Processing: 0 completed · 0 skipped · 0 failed".into(),
+                );
+                let sender = sender.clone();
+                thread::spawn(move || {
+                    let result = manager::run_job(&input_paths, runtime_profile, |event| {
+                        let _ = sender.send(UiEvent::RunProgress(event));
+                    });
+                    let _ = sender.send(UiEvent::RunFinished(result));
+                });
+            }
+            UiEvent::RunProgress(event) => match event {
+                manager::RunEvent::StageChanged { mod_path, stage } => {
+                    window.set_progress_fraction(if stage == manager::RunStage::Finished {
+                        1.0
+                    } else {
+                        0.0
+                    });
+                    window.set_status_message(
+                        format!("{} — {mod_path}", run_stage_label(stage)).into(),
+                    );
+                }
+                manager::RunEvent::Progress {
+                    stage,
+                    current,
+                    total,
+                    path,
+                    ..
+                } => {
+                    if let Some(total) = total {
+                        let fraction = if total == 0 {
+                            0.0
+                        } else {
+                            (current as f32 / total as f32).clamp(0.0, 1.0)
+                        };
+                        window.set_progress_fraction(fraction);
+                    }
+                    let progress = total.map_or_else(
+                        || format!("{} · item {current}", run_stage_label(stage)),
+                        |total| format!("{} · {current}/{total}", run_stage_label(stage)),
+                    );
+                    let message =
+                        path.map_or(progress.clone(), |path| format!("{progress} — {path}"));
+                    window.set_status_message(message.into());
+                }
+                manager::RunEvent::ItemFinished(outcome) => {
+                    live_report.borrow_mut().record(&outcome);
+                    window.set_processing_summary(live_report.borrow().summary().into());
+                    if outcome.status == manager::WorkStatus::Failed {
+                        window.set_status_message(
+                            format!(
+                                "Failed: {} — {}",
+                                outcome.path,
+                                outcome.message.unwrap_or_default()
+                            )
+                            .into(),
+                        );
+                    }
+                }
+                manager::RunEvent::BatchOutcome {
+                    path,
+                    status,
+                    count,
+                    message,
+                    ..
+                } => {
+                    live_report.borrow_mut().record_batch(status, count);
+                    window.set_processing_summary(live_report.borrow().summary().into());
+                    window.set_status_message(format!("{message} — {path}").into());
+                }
+            },
+            UiEvent::RunFinished(Ok(report)) => {
+                *live_report.borrow_mut() = report.clone();
+                window.set_progress_fraction(1.0);
+                window.set_processing_summary(run_report_details(&report).into());
+                window.set_busy(false);
+                window.set_status_message(if report.failed == 0 {
+                    "Processing finished. Review the counts below.".into()
+                } else {
+                    "Processing finished with failures. See the failure list below.".into()
+                });
+            }
+            UiEvent::RunFinished(Err(error)) => {
+                window.set_progress_fraction(0.0);
+                window.set_busy(false);
+                window.set_processing_summary(format!("Run failed: {error}").into());
+                window.set_status_message(
+                    "Processing failed. No further folders were started.".into(),
+                );
+            }
+        }
+    }
+}
+
+pub(super) fn run() -> Result<(), String> {
+    logger::init()?;
+    let preferences = profile::gui_preferences_for_gui()?;
+    let mode = startup_gui_mode(&preferences);
+    let profile_names = gui_profiles_for_mode(mode)?;
+    let Some(initial_profile) = profile_names.first().cloned() else {
+        return Err("CAO settings contain no profiles.".to_owned());
+    };
+    let current_profile = profile::current_profile_name_for_gui()?;
+    let initial_profile = if profile_names.contains(&current_profile) {
+        current_profile.clone()
+    } else if mode == GuiMode::QuickOptimize && profile_names.iter().any(|name| name == "SSE") {
+        "SSE".to_owned()
+    } else {
+        initial_profile
+    };
+
+    let window = MainWindow::new().map_err(|error| error.to_string())?;
+    set_profile_names(&window, profile_names);
+    window.set_profile_name(initial_profile.as_str().into());
+    window.set_profile_save_name(initial_profile.as_str().into());
+    window.set_gui_mode(gui_mode_label(mode).into());
+    window.set_remember_gui_mode(preferences.remember_mode);
+    window.set_dark_theme(gui_theme_is_dark(preferences.theme));
+    window
+        .global::<CAOTheme>()
+        .set_dark(gui_theme_is_dark(preferences.theme));
+    window.global::<CAOTheme>().invoke_apply();
+    window.set_active_tab("bsa".into());
+    apply_profile_defaults(&window, &initial_profile)?;
+    refresh_rules(&window)?;
+    if mode == GuiMode::Advanced {
+        restore_rule_context(&window, &preferences.selected_pattern)?;
+    } else {
+        show_selected_rule(&window, DEFAULT_RULE_CONTEXT)?;
+    }
+    window.set_active_tab("bsa".into());
+    update_scope_summary(&window);
+
+    let (sender, receiver) = mpsc::channel::<UiEvent>();
+    let weak_window = window.as_weak();
+    let current_preview = Rc::new(RefCell::new(None));
+    let timer_preview = current_preview.clone();
+    let live_report = Rc::new(RefCell::new(manager::RunReport::default()));
+    let timer_report = live_report.clone();
+    let timer_sender = sender.clone();
+    let timer = Timer::default();
+    timer.start(TimerMode::Repeated, Duration::from_millis(100), move || {
+        handle_events(
+            &weak_window,
+            &receiver,
+            &timer_sender,
+            &timer_preview,
+            &timer_report,
+        );
+    });
+
+    let preview_debounce = Rc::new(Timer::default());
+    let configuration_window = window.as_weak();
+    let configuration_timer = preview_debounce.clone();
+    let configuration_sender = sender.clone();
+    window.on_configuration_changed(move || {
+        if let Some(window) = configuration_window.upgrade() {
+            schedule_preview(
+                &configuration_timer,
+                window.as_weak(),
+                configuration_sender.clone(),
+            );
+        }
+    });
+
+    let browse_window = window.as_weak();
+    let browse_timer = preview_debounce.clone();
+    let browse_sender = sender.clone();
+    window.on_choose_folder(move || {
+        if let Some(window) = browse_window.upgrade() {
+            choose_folder(&window);
+            schedule_preview(&browse_timer, window.as_weak(), browse_sender.clone());
+        }
+    });
+
+    let preview_window = window.as_weak();
+    let preview_sender = sender.clone();
+    window.on_preview_job(move || {
+        if let Some(window) = preview_window.upgrade() {
+            launch_preview(&window, &preview_sender);
+        }
+    });
+
+    let run_window = window.as_weak();
+    let run_sender = sender.clone();
+    let run_report = live_report.clone();
+    window.on_run_job(move || {
+        if let Some(window) = run_window.upgrade() {
+            *run_report.borrow_mut() = manager::RunReport::default();
+            launch_run(&window, &run_sender);
+        }
+    });
+
+    let save_window = window.as_weak();
+    let save_timer = preview_debounce.clone();
+    let save_sender = sender.clone();
+    window.on_save_profile(move || {
+        if let Some(window) = save_window.upgrade() {
+            save_profile(&window);
+            schedule_preview(&save_timer, window.as_weak(), save_sender.clone());
+        }
+    });
+
+    let delete_window = window.as_weak();
+    let profile_delete_timer = preview_debounce.clone();
+    let profile_delete_sender = sender.clone();
+    window.on_delete_profile(move || {
+        if let Some(window) = delete_window.upgrade() {
+            delete_profile(&window);
+            schedule_preview(
+                &profile_delete_timer,
+                window.as_weak(),
+                profile_delete_sender.clone(),
+            );
+        }
+    });
+
+    let import_window = window.as_weak();
+    let import_timer = preview_debounce.clone();
+    let import_sender = sender.clone();
+    window.on_import_profile(move || {
+        if let Some(window) = import_window.upgrade() {
+            match import_profile(&window) {
+                Ok(()) => schedule_preview(&import_timer, window.as_weak(), import_sender.clone()),
+                Err(error) => window.set_status_message(error.into()),
+            }
+        }
+    });
+
+    let export_window = window.as_weak();
+    window.on_export_profile(move || {
+        if let Some(window) = export_window.upgrade()
+            && let Err(error) = export_profile(&window)
+        {
+            window.set_status_message(error.into());
+        }
+    });
+
+    let config_window = window.as_weak();
+    window.on_open_config_dir(move || {
+        if let Some(window) = config_window.upgrade()
+            && let Err(error) = open_local_path(&profile::config_directory_for_gui())
+        {
+            window.set_status_message(error.into());
+        }
+    });
+
+    let docs_window = window.as_weak();
+    window.on_open_docs(move || {
+        if let Some(window) = docs_window.upgrade()
+            && let Err(error) = open_external_url(DOCUMENTATION_URL)
+        {
+            window.set_status_message(error.into());
+        }
+    });
+
+    let discord_window = window.as_weak();
+    window.on_open_discord(move || {
+        if let Some(window) = discord_window.upgrade()
+            && let Err(error) = open_external_url(DISCORD_URL)
+        {
+            window.set_status_message(error.into());
+        }
+    });
+
+    let donate_window = window.as_weak();
+    window.on_open_donate(move || {
+        if let Some(window) = donate_window.upgrade()
+            && let Err(error) = open_external_url(DONATION_URL)
+        {
+            window.set_status_message(error.into());
+        }
+    });
+
+    let about_window = window.as_weak();
+    window.on_show_about(move || {
+        if about_window.upgrade().is_some() {
+            message_box_ok(
+                "About Cathedral Assets Optimizer",
+                "Cathedral Assets Optimizer\nLicensed under GNU GPL version 3 only.",
+                MessageBoxIcon::Info,
+            );
+        }
+    });
+
+    let profile_window = window.as_weak();
+    window.on_profile_changed(move |name| {
+        if let Some(window) = profile_window.upgrade() {
+            let name = name.to_string();
+            window.set_profile_save_name(name.clone().into());
+            if let Err(error) = profile::select_profile_for_gui(&name) {
+                window.set_status_message(error.into());
+                return;
+            }
+            match apply_profile_defaults(&window, &name) {
+                Ok(()) => {
+                    if let Err(error) = refresh_rules(&window) {
+                        window.set_status_message(error.into());
+                        return;
+                    }
+                    if let Err(error) = show_selected_rule(&window, DEFAULT_RULE_CONTEXT) {
+                        window.set_status_message(error.into());
+                        return;
+                    }
+                    if let Err(error) = reset_selected_rule_preference(&window) {
+                        window.set_status_message(error.into());
+                        return;
+                    }
+                    window.set_status_message(format!("Loaded profile '{name}'.").into());
+                }
+                Err(error) => window.set_status_message(error.into()),
+            }
+        }
+    });
+
+    let target_window = window.as_weak();
+    let target_timer = preview_debounce.clone();
+    let target_sender = sender.clone();
+    window.on_target_changed(move |label| {
+        if let Some(window) = target_window.upgrade() {
+            let label = label.to_string();
+            match game_from_label(&label) {
+                Some(game) => {
+                    if let Err(error) = profile::update_profile_game_for_gui(
+                        window.get_profile_name().as_str(),
+                        game,
+                    ) {
+                        window.set_status_message(error.into());
+                    } else {
+                        let _ = save_gui_preferences(&window);
+                        schedule_preview(&target_timer, window.as_weak(), target_sender.clone());
+                    }
+                }
+                None => {
+                    window.set_status_message(format!("Unsupported target game: {label}").into())
+                }
+            }
+        }
+    });
+
+    let mode_window = window.as_weak();
+    let mode_timer = preview_debounce.clone();
+    let mode_sender = sender.clone();
+    window.on_gui_mode_changed(move |label| {
+        if let Some(window) = mode_window.upgrade() {
+            match activate_gui_mode(&window, label.as_str()) {
+                Ok(()) => schedule_preview(&mode_timer, window.as_weak(), mode_sender.clone()),
+                Err(error) => window.set_status_message(error.into()),
+            }
+        }
+    });
+
+    let remember_window = window.as_weak();
+    window.on_remember_mode_changed(move |_| {
+        if let Some(window) = remember_window.upgrade()
+            && let Err(error) = save_gui_preferences(&window)
+        {
+            window.set_status_message(error.into());
+        }
+    });
+
+    let theme_window = window.as_weak();
+    window.on_dark_theme_changed(move |dark| {
+        if let Some(window) = theme_window.upgrade() {
+            window.global::<CAOTheme>().set_dark(dark);
+            window.global::<CAOTheme>().invoke_apply();
+            if let Err(error) = save_gui_preferences(&window) {
+                window.set_status_message(error.into());
+            }
+        }
+    });
+
+    let scope_mode_window = window.as_weak();
+    window.on_scope_mode_changed(move |label| {
+        if let Some(window) = scope_mode_window.upgrade() {
+            let several = label == "Several mods";
+            window.set_several_mods(several);
+            update_scope_summary(&window);
+        }
+    });
+
+    let dry_run_window = window.as_weak();
+    let dry_run_timer = preview_debounce.clone();
+    let dry_run_sender = sender.clone();
+    window.on_dry_run_changed(move |_| {
+        if let Some(window) = dry_run_window.upgrade() {
+            window.set_status_message(if window.get_dry_run() {
+                "Dry run is enabled; processing will not write changes.".into()
+            } else {
+                "Dry run is disabled; Run may change files and archives.".into()
+            });
+            schedule_preview(&dry_run_timer, window.as_weak(), dry_run_sender.clone());
+        }
+    });
+
+    let task_window = window.as_weak();
+    window.on_task_changed(move |label| {
+        if let Some(window) = task_window.upgrade() {
+            task_changed(&window, label.as_str());
+        }
+    });
+
+    let scope_window = window.as_weak();
+    window.on_scope_changed(move |_| {
+        if let Some(window) = scope_window.upgrade() {
+            update_scope_summary(&window);
+        }
+    });
+
+    let mod_folder_window = window.as_weak();
+    window.on_mod_folder_toggled(move |path| {
+        if let Some(window) = mod_folder_window.upgrade() {
+            toggle_mod_folder(&window, path.as_str());
+        }
+    });
+
+    let remove_window = window.as_weak();
+    window.on_remove_packed_files_changed(move |_| {
+        if let Some(window) = remove_window.upgrade() {
+            if window.get_remove_packed_files() {
+                window.set_impact_summary(
+                    "CAO will remove loose files that were successfully packed into a BSA.".into(),
+                );
+            } else {
+                window.set_impact_summary("Loose files will remain after archive creation.".into());
+            }
+        }
+    });
+
+    let add_rule_window = window.as_weak();
+    let add_rule_timer = preview_debounce.clone();
+    let add_rule_sender = sender.clone();
+    window.on_add_rule(move || {
+        if let Some(window) = add_rule_window.upgrade() {
+            match add_rule(&window) {
+                Ok(()) => {
+                    if let Err(error) = save_gui_preferences(&window) {
+                        window.set_status_message(error.into());
+                        return;
+                    }
+                    window.set_status_message("Rule added after the existing rules.".into());
+                    schedule_preview(&add_rule_timer, window.as_weak(), add_rule_sender.clone());
+                }
+                Err(error) => window.set_status_message(error.into()),
+            }
+        }
+    });
+
+    let selected_rule_window = window.as_weak();
+    let selected_rule_preview = current_preview.clone();
+    window.on_rule_selected(move |label| {
+        if let Some(window) = selected_rule_window.upgrade() {
+            match show_selected_rule(&window, label.as_str()) {
+                Ok(()) => {
+                    if let Some(preview) = selected_rule_preview.borrow().as_ref() {
+                        window.set_rule_impact_summary(
+                            rule_impact_summary(preview, selected_rule_index(&window)).into(),
+                        );
+                    }
+                    update_sample_rule_preview(&window, window.get_sample_path().as_str());
+                    if let Err(error) = save_gui_preferences(&window) {
+                        window.set_status_message(error.into());
+                    }
+                }
+                Err(error) => window.set_status_message(error.into()),
+            }
+        }
+    });
+
+    let rule_context_window = window.as_weak();
+    let rule_context_preview = current_preview.clone();
+    let rule_context_timer = preview_debounce.clone();
+    let rule_context_sender = sender.clone();
+    window.on_rule_context_changed(move |label| {
+        if let Some(window) = rule_context_window.upgrade() {
+            match show_selected_rule(&window, label.as_str()) {
+                Ok(()) => {
+                    if let Some(preview) = rule_context_preview.borrow().as_ref() {
+                        window.set_rule_impact_summary(
+                            rule_impact_summary(preview, selected_rule_index(&window)).into(),
+                        );
+                    }
+                    update_sample_rule_preview(&window, window.get_sample_path().as_str());
+                    if let Err(error) = save_gui_preferences(&window) {
+                        window.set_status_message(error.into());
+                    }
+                    schedule_preview(
+                        &rule_context_timer,
+                        window.as_weak(),
+                        rule_context_sender.clone(),
+                    );
+                }
+                Err(error) => window.set_status_message(error.into()),
+            }
+        }
+    });
+
+    let sample_window = window.as_weak();
+    window.on_sample_path_changed(move |sample| {
+        if let Some(window) = sample_window.upgrade() {
+            update_sample_rule_preview(&window, sample.as_str());
+        }
+    });
+
+    let edit_rule_window = window.as_weak();
+    let edit_rule_timer = preview_debounce.clone();
+    let edit_rule_sender = sender.clone();
+    window.on_edit_rule(move || {
+        if let Some(window) = edit_rule_window.upgrade() {
+            match edit_selected_rule(&window) {
+                Ok(()) => {
+                    if let Err(error) = save_gui_preferences(&window) {
+                        window.set_status_message(error.into());
+                        return;
+                    }
+                    schedule_preview(&edit_rule_timer, window.as_weak(), edit_rule_sender.clone());
+                    window.set_status_message("File rule updated.".into());
+                }
+                Err(error) => window.set_status_message(error.into()),
+            }
+        }
+    });
+
+    let move_up_window = window.as_weak();
+    let move_up_timer = preview_debounce.clone();
+    let move_up_sender = sender.clone();
+    window.on_move_rule_up(move || {
+        if let Some(window) = move_up_window.upgrade() {
+            match move_selected_rule(&window, RuleMove::Up) {
+                Ok(()) => {
+                    if let Err(error) = save_gui_preferences(&window) {
+                        window.set_status_message(error.into());
+                        return;
+                    }
+                    schedule_preview(&move_up_timer, window.as_weak(), move_up_sender.clone())
+                }
+                Err(error) => window.set_status_message(error.into()),
+            }
+        }
+    });
+
+    let move_down_window = window.as_weak();
+    let move_down_timer = preview_debounce.clone();
+    let move_down_sender = sender.clone();
+    window.on_move_rule_down(move || {
+        if let Some(window) = move_down_window.upgrade() {
+            match move_selected_rule(&window, RuleMove::Down) {
+                Ok(()) => {
+                    if let Err(error) = save_gui_preferences(&window) {
+                        window.set_status_message(error.into());
+                        return;
+                    }
+                    schedule_preview(&move_down_timer, window.as_weak(), move_down_sender.clone())
+                }
+                Err(error) => window.set_status_message(error.into()),
+            }
+        }
+    });
+
+    let delete_rule_window = window.as_weak();
+    let delete_rule_timer = preview_debounce.clone();
+    let delete_rule_sender = sender.clone();
+    window.on_delete_rule(move || {
+        if let Some(window) = delete_rule_window.upgrade() {
+            let selected = window.get_selected_rule().to_string();
+            if selected.is_empty()
+                || message_box_yes_no(
+                    "Remove file rule",
+                    &format!("Remove selected rule '{selected}'?"),
+                    MessageBoxIcon::Warning,
+                    YesNo::No,
+                ) != YesNo::Yes
+            {
+                return;
+            }
+            match delete_selected_rule(&window) {
+                Ok(()) => {
+                    if let Err(error) = save_gui_preferences(&window) {
+                        window.set_status_message(error.into());
+                        return;
+                    }
+                    schedule_preview(
+                        &delete_rule_timer,
+                        window.as_weak(),
+                        delete_rule_sender.clone(),
+                    )
+                }
+                Err(error) => window.set_status_message(error.into()),
+            }
+        }
+    });
+
+    let save_rule_window = window.as_weak();
+    let save_rule_timer = preview_debounce.clone();
+    let save_rule_sender = sender.clone();
+    window.on_save_rule_options(move || {
+        if let Some(window) = save_rule_window.upgrade() {
+            match save_selected_rule_options(&window) {
+                Ok(()) => {
+                    window.set_status_message(
+                        "Selected rule settings saved to the active profile.".into(),
+                    );
+                    schedule_preview(&save_rule_timer, window.as_weak(), save_rule_sender.clone());
+                }
+                Err(error) => window.set_status_message(error.into()),
+            }
+        }
+    });
+
+    let example_window = window.as_weak();
+    let example_preview = current_preview.clone();
+    window.on_example_selected(move |path| {
+        if let Some(window) = example_window.upgrade() {
+            let explanation = example_preview
+                .borrow()
+                .as_ref()
+                .and_then(|preview| preview.explanation_for_path(path.as_str()));
+            if let Some(explanation) = explanation {
+                window.set_selected_rule_summary(explanation.into());
+            }
+        }
+    });
+
+    window.run().map_err(|error| error.to_string())?;
+    drop(timer);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        fs,
+        path::PathBuf,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
+
+    use super::{
+        JobScope, gui_mode_from_label, gui_mode_label, resize_options_from_values, scope_for_input,
+        startup_gui_mode,
+    };
+    use crate::profile::{GuiMode, GuiPreferences, GuiTheme};
+
+    struct TempDirectory(PathBuf);
+
+    impl TempDirectory {
+        fn new() -> Self {
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let path = std::env::temp_dir().join(format!(
+                "cao-gui-scope-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir_all(&path).expect("create temp scope folder");
+            Self(path)
+        }
+    }
+
+    impl Drop for TempDirectory {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn parent_scope_contains_only_the_selected_child_mod_folders() {
+        let parent = TempDirectory::new();
+        let selected = parent.0.join("Selected Mod");
+        let excluded = parent.0.join("Other Folder");
+        fs::create_dir(&selected).unwrap();
+        fs::create_dir(&excluded).unwrap();
+
+        let scope = scope_for_input(
+            parent.0.to_str().unwrap(),
+            true,
+            Some(vec![selected.clone()]),
+        )
+        .expect("build explicit parent scope");
+
+        assert!(
+            matches!(scope, JobScope::ParentWithModFolders { ref folders, .. } if folders == &[selected])
+        );
+        assert!(!scope.summary().contains("Other Folder"));
+    }
+
+    #[test]
+    fn gui_mode_is_only_restored_when_remember_is_enabled() {
+        let preferences = GuiPreferences {
+            mode: GuiMode::Advanced,
+            remember_mode: false,
+            theme: GuiTheme::Dark,
+            selected_pattern: "*.dds".to_owned(),
+        };
+        assert_eq!(startup_gui_mode(&preferences), GuiMode::QuickOptimize);
+
+        let preferences = GuiPreferences {
+            remember_mode: true,
+            ..preferences
+        };
+        assert_eq!(startup_gui_mode(&preferences), GuiMode::Advanced);
+        assert_eq!(
+            gui_mode_from_label(gui_mode_label(GuiMode::Medium)),
+            Some(GuiMode::Medium)
+        );
+    }
+
+    #[test]
+    fn resize_controls_build_valid_ratio_and_fixed_size_settings() {
+        let ratio = resize_options_from_values("By ratio", 4, 2048, 2048, true, 512, 256)
+            .expect("valid ratio settings");
+        assert_eq!(ratio.mode, 1);
+        assert_eq!(ratio.ratio, 4);
+        assert_eq!((ratio.min_width, ratio.min_height), (512, 256));
+
+        let fixed = resize_options_from_values("By fixed size", 4, 1024, 512, false, 4, 4)
+            .expect("valid fixed-size settings");
+        assert_eq!(fixed.mode, 2);
+        assert_eq!((fixed.width, fixed.height), (1024, 512));
+        assert!(resize_options_from_values("By ratio", -1, 0, 0, false, 0, 0).is_err());
+    }
+}

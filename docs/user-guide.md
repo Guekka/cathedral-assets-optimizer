@@ -1,95 +1,77 @@
-# Cathedral Assets Optimizer User Guide
+# CAO user guide
 
-This guide covers the current development interface. Names and options may change between versions.
+CAO processes Bethesda mod assets in place. Use a backup or working copy for important files; a
+preview is not a backup.
 
-## Before processing
+## Desktop UI
 
-CAO works on the directory you select and can modify or remove files there. It does not create a backup
-of your mod. Keep a separate copy or use your mod manager's backup/versioning features before running
-an operation that changes files.
+Launch CAO without arguments to open the desktop workflow. Choose a common task or use the custom
+operation controls, select one mod folder or a parent folder containing mod folders, and choose the
+target game. When parent-folder scope is enabled, CAO includes the direct child folders listed in the
+preview.
 
-Choose the game profile that matches the assets you are processing. Game profiles select game-specific
-formats and defaults; using the wrong game can produce unsuitable results.
+CAO shows two different previews:
 
-## Choose a mode
+- **File preview:** counts supported files and examples, and explains the first matching file rule.
+- **Processing preview:** lists planned processing actions and side effects without changing files.
 
-Use **Options > Change level** to choose how much of CAO's configuration to show:
+Review the input folders, game, operations, and side effects before confirming the run. Creating a
+BSA may delete loose files that were successfully packed when that option is enabled. Extracting a
+BSA keeps existing loose files rather than overwriting them, and removes each source archive after
+successful extraction. Profiles save reusable operation settings and file rules; the current job's
+input folder and scope are selected separately.
 
-- **Quick Optimize** uses default settings for common Skyrim LE/SSE porting tasks. It offers the SLE
-  and SSE profiles, with a limited set of options.
-- **Medium** adds BSA and texture settings, along with profile selection.
-- **Advanced** exposes the full set of modules, profiles, and file rules.
+## Command-line guide
 
-Quick Optimize uses CAO's built-in defaults and does not expose file-rule controls. Medium and
-Advanced modes are intended for users who need to customize what CAO does. Hover over controls with a
-help cursor to read their tooltips.
+Use `--cli` on headless systems or to run saved/JSON profiles with explicit paths.
 
-## Choose what to process
+## Run a saved profile
 
-Select **One mod** to process the directory in the input path. Select **Several mods** to choose a
-parent directory: CAO processes each immediate subdirectory as a separate mod. Check that the selected
-directory has the layout you intend before running.
+Use `--cli`, a profile name, and optionally one or more mod-directory paths:
 
-Use **Open Directory** to choose the input path. The path can also be entered directly in the field.
+```sh
+Cathedral_Assets_Optimizer --cli SSE
+Cathedral_Assets_Optimizer --cli SSE "/mods/Mod A" "/mods/Mod B"
+```
 
-## Preview with Dry run
+With no directory arguments, CAO uses the profile's saved `input_path` and `optimization_mode`. When
+directories are provided, each is processed independently as a single mod; the profile's input path
+and several-mod mode are ignored.
 
-Enable **Dry run** and click **Run** to see which files would be affected without performing their
-optimizations. Review the progress log before running with Dry run disabled. A dry run is a preview,
-not a backup.
+Named profiles are read from `settings.json` under the platform configuration directory. Existing
+settings files from earlier CAO versions are accepted; their unused GUI fields are ignored.
 
-## Profiles and setting scope
+## Run a JSON profile
 
-A profile stores the target game and the settings used for processing. In Medium and Advanced modes,
-use **Manage** beside the profile selector to create, remove, import, or export profiles. Select the
-profile whose target game and settings match the mod.
+Use `--json` to read a profile file instead of the saved settings:
 
-The selected profile is saved with CAO's settings. Export a profile if you want to share or keep a
-separate copy of its configuration.
+```sh
+Cathedral_Assets_Optimizer --cli --json profile.json
+Cathedral_Assets_Optimizer --cli --json profile.json "/mods/My Mod"
+```
 
-In Advanced mode, the controls above the modules show which settings you are editing:
+The profile uses CAO's existing JSON format. It includes fields such as `target_game`, `input_path`,
+`dry_run`, `bsa_operation`, `base_per_file_settings_`, and `per_file_settings_`. For example, the
+per-file list can select texture, NIF, and HKX operations and pattern matching rules. A JSON profile
+can be edited directly with a text editor. See [patterns](patterns.md) for rule ordering and matching.
 
-- **Profile** selects the complete game profile.
-- **Default file settings** are the fallback used when no file rule matches. If there are no active
-  rules, these settings apply to all files.
-- **For matching files** means the settings belong to the selected rule and apply only when it is the
-  first matching rule.
+Use `dry_run: true` to log planned operations without writing optimized assets. Dry runs are previews,
+not backups.
 
-The **BSA (Profile-wide)** module is an exception to the file-settings selector: it configures BSA
-processing for the whole profile, even while a file rule is selected. Other file settings belong to
-the default settings or the selected rule, as shown by the scope label.
+## BSA operations
 
-Medium mode edits **Default file settings**. Any file rules already in the profile still override
-those defaults for matching files; Medium shows how many are active. Switch to Advanced to review or
-edit the rules.
+Set `bsa_operation` in the profile to `"create"` or `"extract"`; use `null` for no archive operation.
+Creation uses the selected game's archive policy and may remove files successfully packed into a BSA
+when `bsa_remove_files` is enabled. Extraction removes each archive after successful extraction and
+does not overwrite existing loose files. Other profile flags control compression, dummy plugins, and
+override markers. Dummy-plugin cleanup uses the existing size-based identification rule; an unrelated
+plugin with the same size as CAO's dummy plugin may also be removed. The processing preview calls out
+dummy-plugin maintenance before a run.
 
-## File rules
+## Logs and converter files
 
-Advanced mode lets you apply file settings to relative paths. Rules are checked from top to bottom;
-the first matching rule supplies the settings, and **Default file settings** are the fallback.
-Medium mode edits that fallback while existing rules keep applying to their matches.
+CAO writes timestamped output to the console and rotates `cao.log` files under the platform's state
+directory. HKX conversion also requires the appropriate Havok converter files in a `data` directory
+under the process's current working directory.
 
-The manager's sample-path and file-impact previews are read-only and distinct from **Dry run**.
-For match types, rule priority, setting scope, and preview details, see the [file rules
-guide](patterns.md).
-
-## BSA options
-
-In Medium or Advanced mode, **BSA (Profile-wide)** controls archive processing for the profile:
-
-- **Extract BSAs** extracts archive contents. Existing loose files are not overwritten.
-- **Create BSAs** packs eligible loose files into archives.
-- **Do not remove packed files** keeps the loose source files after packing. If unchecked, CAO may
-  remove files that were successfully packed.
-- **Do not compress files** disables compression for created archives.
-
-The **Pack file** setting in the **BSA** module is a file setting: in Advanced mode, it belongs to the
-selected rule or the default fallback. It controls whether those files are eligible for packing.
-Packing has no effect unless **Create BSAs** is enabled in **BSA (Profile-wide)**.
-
-## Progress and logs
-
-The progress window shows processing status and a log. Use its log-level selector to show Verbose,
-Info, or Error entries. **Open log file** opens the current log file in the system's default viewer.
-CAO rotates log files to keep them from growing indefinitely; older log segments are in the same log
-directory.
+When arguments are supplied, include `--cli`; launching without arguments opens the desktop UI.

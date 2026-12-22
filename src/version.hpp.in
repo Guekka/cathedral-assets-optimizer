@@ -1,3 +1,0 @@
-#pragma once
-
-constexpr auto k_cao_version = "@PROJECT_VERSION@";

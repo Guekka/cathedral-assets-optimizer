@@ -1,33 +1,65 @@
-find_package(bethutil CONFIG REQUIRED)
-find_package(doctest CONFIG REQUIRED)
-find_package(nlohmann_json CONFIG REQUIRED)
-find_package(platform_folders CONFIG REQUIRED)
-find_package(
-  Qt6
-  COMPONENTS Core
-  REQUIRED)
+set(BETHUTIL_RUST_DIR "${CMAKE_SOURCE_DIR}/crates/bethutil")
+set(BETHUTIL_RUST_TARGET_DIR "${RUST_WORKSPACE_TARGET_DIR}")
+set(BETHUTIL_TEST_DATA_DIR "${CMAKE_BINARY_DIR}/bethutil/tests")
 
-set(CAO_TEST_DEPENDENCIES btu::bethutil doctest::doctest Qt6::Core
-                          nlohmann_json::nlohmann_json)
+macro(acquire_test NAME)
+  file(ARCHIVE_EXTRACT
+       INPUT "${BETHUTIL_RUST_DIR}/tests/fixtures/${NAME}.7z"
+       DESTINATION "${BETHUTIL_TEST_DATA_DIR}/${NAME}")
+endmacro()
 
-add_executable(cao_cli_profile_tests cli_profile_tests.cpp)
-target_include_directories(cao_cli_profile_tests
-                           PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../src")
-target_link_libraries(cao_cli_profile_tests PRIVATE ${CAO_TEST_DEPENDENCIES})
+file(MAKE_DIRECTORY "${BETHUTIL_TEST_DATA_DIR}")
+acquire_test("bsa_clean_dummy_plugins")
+acquire_test("bsa_unpack")
+acquire_test("bsa_load_save")
+acquire_test("convert-hkx")
+acquire_test("decompress")
+acquire_test("esp")
+acquire_test("make_transparent_alpha")
+acquire_test("modfolder_transform")
+acquire_test("modfolder_ignore_existing")
+acquire_test("optimize")
+acquire_test("nif_optimize")
+acquire_test("resize")
+acquire_test("convert")
+acquire_test("convert_bc1")
+acquire_test("exe")
+acquire_test("mod_manager")
+acquire_test("nif_convert")
+acquire_test("pack")
+acquire_test("convert2")
+acquire_test("generate_mipmaps")
+acquire_test("modfolder")
+acquire_test("nif_corrupted")
+acquire_test("read_file")
+acquire_test("nif_memory_io")
+acquire_test("tex_memory_io")
+acquire_test("crunch_resize")
+acquire_test("crunch_mipmaps")
+acquire_test("crunch_compress_dxt1")
+acquire_test("crunch_compress_dxt5")
 
-add_test(NAME cao_cli_profile_tests COMMAND cao_cli_profile_tests)
+find_program(CARGO_EXECUTABLE cargo REQUIRED)
 
-add_executable(
-  CAO_test
-  PatternTests.cpp
-  ${PROJECT_SOURCE_DIR}/src/gui/file_rule_preview.cpp
-  ${PROJECT_SOURCE_DIR}/src/settings/profile.cpp
-  bsa_process_tests.cpp
-  ${PROJECT_SOURCE_DIR}/src/bsa_process.cpp
-  ${PROJECT_SOURCE_DIR}/src/settings/settings.cpp)
-target_include_directories(CAO_test PRIVATE ${PROJECT_SOURCE_DIR}/src)
-target_compile_features(CAO_test PRIVATE cxx_std_23)
-target_link_libraries(CAO_test PRIVATE ${CAO_TEST_DEPENDENCIES}
-                                       sago::platform_folders)
+add_test(
+  NAME bethutil_rust_tests
+  COMMAND "${CARGO_EXECUTABLE}" test --locked --manifest-path
+          "${BETHUTIL_RUST_DIR}/Cargo.toml")
+set_tests_properties(
+  bethutil_rust_tests
+  PROPERTIES
+    WORKING_DIRECTORY "${BETHUTIL_RUST_DIR}"
+    ENVIRONMENT
+      "BETHUTIL_TEX_TEST_DATA_DIR=${BETHUTIL_TEST_DATA_DIR};BETHUTIL_BSA_TEST_DATA_DIR=${BETHUTIL_TEST_DATA_DIR};CARGO_TARGET_DIR=${BETHUTIL_RUST_TARGET_DIR}"
+)
 
-add_test(NAME CAO_test COMMAND CAO_test)
+add_test(
+  NAME cao_rust_tests
+  COMMAND "${CARGO_EXECUTABLE}" test --package cao_core --locked)
+set_tests_properties(
+  cao_rust_tests
+  PROPERTIES
+    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+    ENVIRONMENT
+      "CARGO_TARGET_DIR=${RUST_WORKSPACE_TARGET_DIR};BETHUTIL_BSA_TEST_DATA_DIR=${CMAKE_BINARY_DIR}/bethutil/tests;BETHUTIL_TEX_TEST_DATA_DIR=${CMAKE_BINARY_DIR}/bethutil/tests"
+)
