@@ -3,8 +3,7 @@ set(BETHUTIL_RUST_TARGET_DIR "${RUST_WORKSPACE_TARGET_DIR}")
 set(BETHUTIL_TEST_DATA_DIR "${CMAKE_BINARY_DIR}/bethutil/tests")
 
 macro(acquire_test NAME)
-  file(ARCHIVE_EXTRACT
-       INPUT "${BETHUTIL_RUST_DIR}/tests/fixtures/${NAME}.7z"
+  file(ARCHIVE_EXTRACT INPUT "${BETHUTIL_RUST_DIR}/tests/fixtures/${NAME}.7z"
        DESTINATION "${BETHUTIL_TEST_DATA_DIR}/${NAME}")
 endmacro()
 
@@ -41,25 +40,25 @@ acquire_test("crunch_compress_dxt5")
 
 find_program(CARGO_EXECUTABLE cargo REQUIRED)
 
-add_test(
-  NAME bethutil_rust_tests
-  COMMAND "${CARGO_EXECUTABLE}" test --locked --manifest-path
-          "${BETHUTIL_RUST_DIR}/Cargo.toml")
+add_test(NAME bethutil_rust_tests
+         COMMAND "${CARGO_EXECUTABLE}" test --locked --manifest-path
+                 "${BETHUTIL_RUST_DIR}/Cargo.toml")
 set_tests_properties(
   bethutil_rust_tests
   PROPERTIES
-    WORKING_DIRECTORY "${BETHUTIL_RUST_DIR}"
+    WORKING_DIRECTORY
+    "${BETHUTIL_RUST_DIR}"
     ENVIRONMENT
-      "BETHUTIL_TEX_TEST_DATA_DIR=${BETHUTIL_TEST_DATA_DIR};BETHUTIL_BSA_TEST_DATA_DIR=${BETHUTIL_TEST_DATA_DIR};CARGO_TARGET_DIR=${BETHUTIL_RUST_TARGET_DIR}"
+    "BETHUTIL_TEX_TEST_DATA_DIR=${BETHUTIL_TEST_DATA_DIR};BETHUTIL_BSA_TEST_DATA_DIR=${BETHUTIL_TEST_DATA_DIR};CARGO_TARGET_DIR=${BETHUTIL_RUST_TARGET_DIR}"
 )
 
-add_test(
-  NAME cao_rust_tests
-  COMMAND "${CARGO_EXECUTABLE}" test --package cao_core --locked)
+add_test(NAME cao_rust_tests COMMAND "${CARGO_EXECUTABLE}" test --package
+                                     cao_core --locked)
 set_tests_properties(
   cao_rust_tests
   PROPERTIES
-    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+    WORKING_DIRECTORY
+    "${CMAKE_SOURCE_DIR}"
     ENVIRONMENT
-      "CARGO_TARGET_DIR=${RUST_WORKSPACE_TARGET_DIR};BETHUTIL_BSA_TEST_DATA_DIR=${CMAKE_BINARY_DIR}/bethutil/tests;BETHUTIL_TEX_TEST_DATA_DIR=${CMAKE_BINARY_DIR}/bethutil/tests"
+    "CARGO_TARGET_DIR=${RUST_WORKSPACE_TARGET_DIR};BETHUTIL_BSA_TEST_DATA_DIR=${CMAKE_BINARY_DIR}/bethutil/tests;BETHUTIL_TEX_TEST_DATA_DIR=${CMAKE_BINARY_DIR}/bethutil/tests"
 )
