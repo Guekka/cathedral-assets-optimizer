@@ -126,3 +126,6 @@ pub fn mse(lhs: &Texture, rhs: &Texture) -> Result<f32> {
     }
     Ok((total_mse / subresources) as f32)
 }
+
+#[cfg(test)]
+mod tests;

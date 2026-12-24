@@ -303,6 +303,12 @@ pub(super) enum FilePatternKind {
     RegularExpression,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum RuleMove {
+    Up,
+    Down,
+}
+
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(super) struct FileRule {
     pub(super) pattern: String,
@@ -310,6 +316,19 @@ pub(super) struct FileRule {
     pub(super) name: String,
     pub(super) folder: String,
     pub(super) extension: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct FileRuleOptions {
+    pub(super) pack: bool,
+    pub(super) optimize_meshes: bool,
+    pub(super) optimize_textures: bool,
+    pub(super) convert_animations: bool,
+    pub(super) compress_textures: bool,
+    pub(super) generate_mipmaps: bool,
+    pub(super) rename_texture_references: bool,
+    pub(super) optimize_mesh_data: bool,
+    pub(super) texture_resize: TextureResizeOptions,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -320,6 +339,12 @@ pub(super) struct TextureResizeOptions {
     pub(super) height: u32,
     pub(super) min_width: u32,
     pub(super) min_height: u32,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct FileRuleDetails {
+    pub(super) options: FileRuleOptions,
+    pub(super) texture_resize_summary: String,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -357,16 +382,28 @@ mod patterns;
 mod rules;
 mod settings;
 
-use settings::{settings_from_file_checked, settings_path};
+use operations::{resize_options, resize_summary, resize_variant};
+use settings::{save_rule_change, settings_from_file_checked, settings_path};
 
 pub(super) use operations::{
     delete_profile_for_gui, profile_defaults_for_gui, quick_task_operations,
     runtime_profile_for_job, runtime_profile_for_quick_task, save_profile_for_job,
 };
-pub(super) use rules::file_rules_for_gui;
+pub(super) use rules::{
+    add_file_rule_for_gui, delete_file_rule_for_gui, file_rule_options_for_gui, file_rules_for_gui,
+    make_file_rule, move_file_rule_for_gui, update_file_rule_for_gui,
+    update_file_rule_options_for_gui,
+};
 pub(super) use settings::{
     config_directory_for_gui, current_profile_name_for_gui, export_profile_for_gui,
     gui_preferences_for_gui, import_profile_for_gui, profile_names_for_gui, run_context_for_gui,
     runtime_profile_for_name, runtime_profile_from_file, save_gui_preferences_for_gui,
     save_run_context_for_gui, select_profile_for_gui, state_directory, update_profile_game_for_gui,
 };
+#[cfg(test)]
+pub(super) fn default_runtime_profile() -> Result<crate::RuntimeProfile, String> {
+    settings::default_runtime_profile()
+}
+
+#[cfg(test)]
+mod tests;

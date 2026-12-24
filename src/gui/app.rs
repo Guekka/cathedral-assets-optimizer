@@ -102,6 +102,7 @@ pub(crate) fn run() -> Result<(), String> {
     };
     super::lifecycle_callbacks::connect(&callback_context);
     super::main_callbacks::connect(&callback_context);
+    super::rule_callbacks::connect(&callback_context);
 
     window.run().map_err(|error| error.to_string())?;
     drop(timer);

@@ -86,3 +86,6 @@ pub fn compute_optimization_steps(
     }
     steps
 }
+
+#[cfg(test)]
+mod tests;

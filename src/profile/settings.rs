@@ -110,6 +110,15 @@ pub(super) fn default_settings() -> Settings {
     }
 }
 
+#[cfg(test)]
+pub(super) fn default_runtime_profile() -> Result<RuntimeProfile, String> {
+    let settings = default_settings();
+    settings.profiles_[settings.current_profile_index_]
+        .1
+        .clone()
+        .into_runtime()
+}
+
 pub(super) const APP_NAME: &str = "cathedral_assets_optimizer";
 
 fn env_path(variable: &str) -> Option<PathBuf> {
@@ -219,6 +228,11 @@ pub(crate) fn state_directory() -> PathBuf {
 
 pub(super) fn settings_path() -> PathBuf {
     config_directory().join("settings.json")
+}
+
+#[cfg(test)]
+pub(super) fn settings_from_file(path: &Path) -> Settings {
+    settings_from_file_checked(path).unwrap_or_else(|_| default_settings())
 }
 
 pub(super) fn settings_from_file_checked(path: &Path) -> Result<Settings, String> {

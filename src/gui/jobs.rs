@@ -129,6 +129,9 @@ pub(super) fn make_job(window: &MainWindow) -> Result<JobDraft, String> {
     let workspace_label = window.get_workspace().to_string();
     let workspace = workspace_from_label(&workspace_label)
         .ok_or_else(|| format!("Unsupported workspace: {workspace_label}"))?;
+    if workspace == Workspace::Customize && !window.get_selected_rule().is_empty() {
+        save_selected_rule_options(window)?;
+    }
     update_scope_summary(window);
     let (task, quick_task, profile_name, target_game, operations) = match workspace {
         Workspace::QuickTasks => {

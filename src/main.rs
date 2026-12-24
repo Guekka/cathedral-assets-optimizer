@@ -398,3 +398,6 @@ fn process_animation_data(
             .map_err(|error| error.to_string())?,
     })
 }
+
+#[cfg(test)]
+mod tests;

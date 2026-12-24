@@ -395,3 +395,6 @@ fn is_tga(path: &Path) -> bool {
     path.extension()
         .is_some_and(|extension| extension.to_string_lossy().eq_ignore_ascii_case("tga"))
 }
+
+#[cfg(test)]
+mod tests;
