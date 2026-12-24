@@ -93,19 +93,18 @@ pub(super) fn add_plugin_info(
     profile: &mut RuntimeProfile,
     bsa_settings: &BsaSettings,
 ) -> Result<(), String> {
-    let plugin_extensions = bsa_settings
-        .plugin_extensions
-        .iter()
-        .map(|extension| extension.to_lowercase())
-        .collect::<Vec<_>>();
     let mut files = Vec::new();
     collect_files(root, &mut files).map_err(|error| format!("failed to scan plugins: {error}"))?;
     let mut headparts = Vec::new();
     let mut landscapes = Vec::new();
     for path in files {
         if !path.extension().is_some_and(|extension| {
-            let extension = format!(".{}", extension.to_string_lossy()).to_lowercase();
-            plugin_extensions.contains(&extension)
+            let extension = extension.to_string_lossy();
+            bsa_settings.plugin_extensions.iter().any(|allowed| {
+                allowed
+                    .strip_prefix('.')
+                    .is_some_and(|allowed| extension.eq_ignore_ascii_case(allowed))
+            })
         }) {
             continue;
         }

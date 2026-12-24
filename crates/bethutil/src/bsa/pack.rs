@@ -114,28 +114,19 @@ fn extension(path: &Path) -> String {
 }
 
 fn classify_file(settings: &PackSettings, relative_path: &Path) -> Option<FileType> {
-    let absolute_path = settings.input_dir.join(relative_path);
-    if settings
-        .standard_files
-        .iter()
-        .any(|allowed| allowed.check(&absolute_path, &settings.input_dir))
-    {
-        Some(FileType::Standard)
-    } else if settings
-        .texture_files
-        .iter()
-        .any(|allowed| allowed.check(&absolute_path, &settings.input_dir))
-    {
-        Some(FileType::Texture)
-    } else if settings
-        .incompressible_files
-        .iter()
-        .any(|allowed| allowed.check(&absolute_path, &settings.input_dir))
-    {
-        Some(FileType::Incompressible)
-    } else {
-        None
-    }
+    let path = settings.input_dir.join(relative_path);
+    [
+        (FileType::Standard, &settings.standard_files),
+        (FileType::Texture, &settings.texture_files),
+        (FileType::Incompressible, &settings.incompressible_files),
+    ]
+    .into_iter()
+    .find_map(|(kind, allowed)| {
+        allowed
+            .iter()
+            .any(|allowed| allowed.check(&path, &settings.input_dir))
+            .then_some(kind)
+    })
 }
 
 fn tes4_type_for_extension(settings: &PackSettings, path: &Path) -> u16 {

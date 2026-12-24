@@ -118,7 +118,7 @@ pub(super) fn preview_job_with_progress(
         ) {
             add_plugin_info(root, &mut profile, &bsa_settings)?;
         }
-        let (_, rules) = prepare_job(&profile)?;
+        let rules = compile_job_rules(&profile)?;
         preview
             .files
             .rule_impacts

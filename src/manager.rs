@@ -75,13 +75,6 @@ fn compile_job_rules(profile: &RuntimeProfile) -> Result<Vec<CompiledRule>, Stri
     Ok(rules)
 }
 
-fn prepare_job(profile: &RuntimeProfile) -> Result<(BsaSettings, Vec<CompiledRule>), String> {
-    Ok((
-        bsa_settings_for_profile(profile.target_game, profile),
-        compile_job_rules(profile)?,
-    ))
-}
-
 #[derive(Clone)]
 struct CompiledRule {
     settings: RuntimePerFileSettings,

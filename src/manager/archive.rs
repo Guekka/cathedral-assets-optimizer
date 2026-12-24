@@ -167,15 +167,11 @@ pub(super) fn process_archive(
         });
     let summary = match transformed {
         Ok(summary) => summary,
-        Err(TransformError::Archive(error)) => {
-            return RunItemOutcome {
-                path,
-                kind,
-                status: WorkStatus::Failed,
-                message: Some(format!("failed to transform archive: {error}")),
+        Err(error) => {
+            let error = match error {
+                TransformError::Archive(error) => error.to_string(),
+                TransformError::Callback(error) => error,
             };
-        }
-        Err(TransformError::Callback(error)) => {
             return RunItemOutcome {
                 path,
                 kind,
@@ -232,49 +228,46 @@ pub(super) fn process_archive(
         };
     }
 
-    if changed {
-        let mut output_path = archive_path.to_path_buf();
-        output_path.set_extension(bsa_settings.extension.trim_start_matches('.'));
-        if let Err(error) = write_archive_atomic(&archive, &output_path) {
-            return RunItemOutcome {
-                path,
-                kind,
-                status: WorkStatus::Failed,
-                message: Some(format!(
-                    "failed to write {}: {error}",
-                    output_path.display()
-                )),
-            };
-        }
-        if output_path != archive_path
-            && let Err(error) = fs::remove_file(archive_path)
-        {
-            return RunItemOutcome {
-                path,
-                kind,
-                status: WorkStatus::Failed,
-                message: Some(format!(
-                    "wrote converted archive but could not remove original: {error}"
-                )),
-            };
-        }
-    }
-    if changed {
-        RunItemOutcome {
-            path,
-            kind,
-            status: WorkStatus::Completed,
-            message: Some(format!(
-                "updated {processed_assets} asset(s) and/or archive format"
-            )),
-        }
-    } else {
-        RunItemOutcome {
+    if !changed {
+        return RunItemOutcome {
             path,
             kind,
             status: WorkStatus::Skipped,
             message: Some("no archive changes required".to_owned()),
-        }
+        };
+    }
+    let mut output_path = archive_path.to_path_buf();
+    output_path.set_extension(bsa_settings.extension.trim_start_matches('.'));
+    if let Err(error) = write_archive_atomic(&archive, &output_path) {
+        return RunItemOutcome {
+            path,
+            kind,
+            status: WorkStatus::Failed,
+            message: Some(format!(
+                "failed to write {}: {error}",
+                output_path.display()
+            )),
+        };
+    }
+    if output_path != archive_path
+        && let Err(error) = fs::remove_file(archive_path)
+    {
+        return RunItemOutcome {
+            path,
+            kind,
+            status: WorkStatus::Failed,
+            message: Some(format!(
+                "wrote converted archive but could not remove original: {error}"
+            )),
+        };
+    }
+    RunItemOutcome {
+        path,
+        kind,
+        status: WorkStatus::Completed,
+        message: Some(format!(
+            "updated {processed_assets} asset(s) and/or archive format"
+        )),
     }
 }
 

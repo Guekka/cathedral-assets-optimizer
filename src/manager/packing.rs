@@ -40,13 +40,11 @@ pub(super) fn pack_directory(
             );
             continue;
         }
-        let written = Archive::open(&archive_path).map_err(|error| error.to_string())?;
         if profile.bsa_remove_files {
-            let paths = written
+            let paths = archive
                 .files()
                 .map(|path| PathBuf::from(String::from_utf8_lossy(path).replace('\\', "/")))
                 .collect::<Vec<_>>();
-            drop(written);
             let removed =
                 crate::remove_packed_files(root, &paths).map_err(|error| error.to_string())?;
             log(
