@@ -12,13 +12,21 @@ use crate::{RuntimeMeshSettings, RuntimePerFileSettings, RuntimeProfile, Runtime
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub(super) enum Game {
+    #[serde(alias = "TES3", alias = "Morrowind")]
     Tes3,
+    #[serde(alias = "TES4", alias = "Oblivion")]
     Tes4,
+    #[serde(alias = "FNV", alias = "Fallout: New Vegas")]
     Fnv,
+    #[serde(alias = "SLE", alias = "Skyrim LE")]
     Sle,
+    #[serde(alias = "SSE", alias = "Skyrim SE")]
     Sse,
+    #[serde(alias = "FO4", alias = "Fallout 4")]
     Fo4,
+    #[serde(alias = "Starfield")]
     Starfield,
+    #[serde(alias = "Custom")]
     Custom,
 }
 
@@ -41,8 +49,9 @@ impl Game {
     }
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-enum OptimizationMode {
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub(super) enum OptimizationMode {
+    #[default]
     #[serde(rename = "SingleMod")]
     SingleMod,
     #[serde(rename = "SeveralMods")]
@@ -56,6 +65,29 @@ impl OptimizationMode {
             Self::SeveralMods => 1,
         }
     }
+}
+
+impl RunContext {
+    fn from_profile(profile: &Profile) -> Self {
+        Self {
+            input_path: profile.input_path.clone(),
+            optimization_mode: profile.optimization_mode,
+            dry_run: profile.dry_run,
+        }
+    }
+
+    fn apply_to(&self, profile: &mut Profile) {
+        profile.input_path.clone_from(&self.input_path);
+        profile.optimization_mode = self.optimization_mode;
+        profile.dry_run = self.dry_run;
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub(super) enum Workspace {
+    #[default]
+    QuickTasks,
+    Customize,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -73,8 +105,8 @@ pub(super) enum GuiTheme {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct GuiPreferences {
-    pub(super) mode: GuiMode,
-    pub(super) remember_mode: bool,
+    pub(super) workspace: Workspace,
+    pub(super) quick_target_game: Game,
     pub(super) theme: GuiTheme,
     pub(super) selected_pattern: String,
 }
@@ -87,6 +119,8 @@ struct GuiSettings {
     gui_mode: GuiMode,
     first_run: bool,
     selected_pattern: String,
+    workspace: Option<Workspace>,
+    quick_target_game: Option<Game>,
 }
 
 impl Default for GuiSettings {
@@ -97,6 +131,26 @@ impl Default for GuiSettings {
             gui_mode: GuiMode::QuickOptimize,
             first_run: true,
             selected_pattern: "*".to_owned(),
+            workspace: None,
+            quick_target_game: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default)]
+pub(super) struct RunContext {
+    pub(super) input_path: String,
+    pub(super) optimization_mode: OptimizationMode,
+    pub(super) dry_run: bool,
+}
+
+impl Default for RunContext {
+    fn default() -> Self {
+        Self {
+            input_path: String::new(),
+            optimization_mode: OptimizationMode::SingleMod,
+            dry_run: false,
         }
     }
 }
@@ -120,8 +174,57 @@ impl BsaOperation {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 struct Pattern {
     pattern: String,
-    #[serde(rename = "type")]
+    #[serde(
+        rename = "type",
+        deserialize_with = "deserialize_pattern_type",
+        serialize_with = "serialize_pattern_type"
+    )]
     pattern_type: u8,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    folder: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    extension: Option<String>,
+}
+
+fn deserialize_pattern_type<'de, D>(deserializer: D) -> Result<u8, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Value::deserialize(deserializer)?;
+    match value {
+        Value::Number(number) => number
+            .as_u64()
+            .and_then(|value| u8::try_from(value).ok())
+            .ok_or_else(|| serde::de::Error::custom("invalid file-rule type")),
+        Value::String(name) => match name.as_str() {
+            "wildcard" => Ok(0),
+            "regex" => Ok(1),
+            "simple" => Ok(2),
+            _ => Err(serde::de::Error::custom(format!(
+                "unknown file-rule type: {name}"
+            ))),
+        },
+        _ => Err(serde::de::Error::custom("invalid file-rule type")),
+    }
+}
+
+fn serialize_pattern_type<S>(pattern_type: &u8, serializer: S) -> Result<S::Ok, S::Error>
+where
+    S: serde::Serializer,
+{
+    let name = match pattern_type {
+        0 => "wildcard",
+        1 => "regex",
+        2 => "simple",
+        other => {
+            return Err(serde::ser::Error::custom(format!(
+                "unknown file-rule type: {other}"
+            )));
+        }
+    };
+    serde::Serialize::serialize(name, serializer)
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -168,6 +271,8 @@ struct Profile {
     bsa_remove_files: bool,
     bsa_allow_compression: bool,
     bsa_make_overrides: bool,
+    #[serde(default)]
+    bsa_max_size_mb: u32,
     dry_run: bool,
     gpu_index: u32,
     optimization_mode: OptimizationMode,
@@ -184,6 +289,8 @@ struct Profile {
 struct Settings {
     #[serde(default)]
     gui: GuiSettings,
+    #[serde(default)]
+    run_context: Option<RunContext>,
     profiles_: Vec<(String, Profile)>,
     current_profile_index_: usize,
 }
@@ -204,7 +311,16 @@ pub(super) enum ArchiveJobOperation {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum QuickTask {
+    PrepareSkyrimAssets,
+    ExtractBsa,
+    CreateBsa,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(super) enum FilePatternKind {
+    #[default]
+    FolderAndExtension,
     Glob,
     RegularExpression,
 }
@@ -215,10 +331,13 @@ pub(super) enum RuleMove {
     Down,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(super) struct FileRule {
     pub(super) pattern: String,
     pub(super) kind: FilePatternKind,
+    pub(super) name: String,
+    pub(super) folder: String,
+    pub(super) extension: String,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -254,6 +373,7 @@ pub(super) struct FileRuleDetails {
 pub(super) struct JobOperations {
     pub(super) assets: BTreeSet<AssetOperation>,
     pub(super) archive: ArchiveJobOperation,
+    pub(super) bsa_max_size_mb: u32,
     pub(super) dry_run: bool,
     pub(super) pack: bool,
     pub(super) remove_packed_files: bool,
@@ -271,14 +391,75 @@ pub(super) struct JobOperations {
 pub(super) struct ProfileDefaults {
     pub(super) target_game: Game,
     pub(super) operations: JobOperations,
-    pub(super) dry_run: bool,
-    pub(super) input_path: String,
-    pub(super) several_mods: bool,
     pub(super) texture_resize: TextureResizeOptions,
     pub(super) texture_resize_summary: String,
 }
 
 impl Settings {
+    fn current_profile(&self) -> &(String, Profile) {
+        &self.profiles_[self.current_profile_index_]
+    }
+
+    fn migrate_legacy_settings(&mut self) -> Result<(), String> {
+        self.validate()?;
+        if self.run_context.is_none() {
+            self.run_context = Some(RunContext::from_profile(&self.current_profile().1));
+        }
+        if self.gui.workspace.is_none() {
+            self.gui.workspace = Some(if self.gui.gui_mode == GuiMode::QuickOptimize {
+                Workspace::QuickTasks
+            } else {
+                Workspace::Customize
+            });
+        }
+        if self.gui.quick_target_game.is_none() {
+            self.gui.quick_target_game = Some(match self.current_profile().1.target_game {
+                Game::Sle | Game::Sse => self.current_profile().1.target_game,
+                _ => Game::Sse,
+            });
+        }
+        Ok(())
+    }
+
+    fn synchronize_legacy_fields(&mut self) {
+        if let Some(run_context) = self.run_context.as_ref()
+            && let Some((_, profile)) = self.profiles_.get_mut(self.current_profile_index_)
+        {
+            run_context.apply_to(profile);
+        }
+        if let Some(workspace) = self.gui.workspace {
+            self.gui.gui_mode = match workspace {
+                Workspace::QuickTasks => GuiMode::QuickOptimize,
+                Workspace::Customize => GuiMode::Advanced,
+            };
+        }
+    }
+
+    fn run_context(&self) -> &RunContext {
+        self.run_context
+            .as_ref()
+            .expect("settings must be migrated after loading")
+    }
+
+    fn workspace(&self) -> Workspace {
+        self.gui.workspace.unwrap_or_else(|| {
+            if self.gui.gui_mode == GuiMode::QuickOptimize {
+                Workspace::QuickTasks
+            } else {
+                Workspace::Customize
+            }
+        })
+    }
+
+    fn quick_target_game(&self) -> Game {
+        self.gui
+            .quick_target_game
+            .unwrap_or_else(|| match self.current_profile().1.target_game {
+                Game::Sle | Game::Sse => self.current_profile().1.target_game,
+                _ => Game::Sse,
+            })
+    }
+
     fn validate(&self) -> Result<(), String> {
         if self.profiles_.is_empty() {
             return Err("CAO settings must contain at least one profile".to_owned());
@@ -306,6 +487,9 @@ impl Pattern {
         Self {
             pattern: pattern.to_owned(),
             pattern_type: 0,
+            name: String::new(),
+            folder: None,
+            extension: None,
         }
     }
 
@@ -313,8 +497,87 @@ impl Pattern {
         Self {
             pattern: pattern.to_owned(),
             pattern_type: 1,
+            name: String::new(),
+            folder: None,
+            extension: None,
         }
     }
+
+    fn simple_rule(folder: &str, extension: &str, name: &str) -> Result<Self, String> {
+        let folder = normalize_rule_folder(folder)?;
+        let extension = normalize_rule_extension(extension)?;
+        if folder.is_empty() && extension.is_empty() {
+            return Err("A folder-and-extension rule needs a folder or an extension.".to_owned());
+        }
+        Ok(Self {
+            pattern: simple_rule_key(&folder, &extension),
+            pattern_type: 2,
+            name: name.trim().to_owned(),
+            folder: Some(folder),
+            extension: Some(extension),
+        })
+    }
+}
+
+fn normalize_rule_folder(folder: &str) -> Result<String, String> {
+    let folder = folder.trim().replace('\\', "/");
+    if folder
+        .chars()
+        .any(|character| matches!(character, '*' | '?' | '[' | ']'))
+    {
+        return Err("Folder paths cannot contain wildcard characters.".to_owned());
+    }
+    if folder.starts_with('/') || (folder.len() > 1 && folder.as_bytes()[1] == b':') {
+        return Err("The folder must be relative to the input files.".to_owned());
+    }
+    let path = Path::new(&folder);
+    let mut components = Vec::new();
+    for component in path.components() {
+        match component {
+            std::path::Component::Normal(component) => {
+                components.push(component.to_string_lossy().into_owned());
+            }
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir | std::path::Component::RootDir => {
+                return Err("The folder cannot go above the input files.".to_owned());
+            }
+            std::path::Component::Prefix(_) => {
+                return Err("The folder must be relative to the input files.".to_owned());
+            }
+        }
+    }
+    Ok(components.join("/"))
+}
+
+fn normalize_rule_extension(extension: &str) -> Result<String, String> {
+    let mut extension = extension.trim().to_owned();
+    if extension.is_empty() {
+        return Ok(extension);
+    }
+    if !extension.starts_with('.') {
+        extension.insert(0, '.');
+    }
+    if extension.len() == 1
+        || extension.chars().any(|character| {
+            matches!(
+                character,
+                '/' | '\\' | '*' | '?' | '[' | ']' | ' ' | '\t' | '\r' | '\n'
+            )
+        })
+    {
+        return Err(
+            "The extension must be a suffix without path or wildcard characters.".to_owned(),
+        );
+    }
+    Ok(extension)
+}
+
+fn simple_rule_key(folder: &str, extension: &str) -> String {
+    format!(
+        "@simple-rule:{}:{folder}:{}:{extension}",
+        folder.len(),
+        extension.len()
+    )
 }
 
 impl TextureSettings {
@@ -462,17 +725,42 @@ impl PerFileSettings {
     }
 
     fn into_runtime(self) -> Result<RuntimePerFileSettings, String> {
-        if self.pattern.pattern_type > 1 {
+        if self.pattern.pattern_type > 2 {
             return Err(format!(
                 "unknown file pattern type: {}",
                 self.pattern.pattern_type
             ));
         }
+        let (simple_folder, simple_extension) =
+            if self.pattern.pattern_type == 2 {
+                let folder =
+                    self.pattern.folder.as_deref().ok_or_else(|| {
+                        "simple file rules must include a folder field".to_owned()
+                    })?;
+                let extension = self.pattern.extension.as_deref().ok_or_else(|| {
+                    "simple file rules must include an extension field".to_owned()
+                })?;
+                let normalized = Pattern::simple_rule(folder, extension, &self.pattern.name)?;
+                if normalized.pattern != self.pattern.pattern {
+                    return Err(
+                        "simple file rule key does not match its folder and extension".to_owned(),
+                    );
+                }
+                (
+                    normalized.folder.unwrap_or_default(),
+                    normalized.extension.unwrap_or_default(),
+                )
+            } else {
+                (String::new(), String::new())
+            };
 
         Ok(RuntimePerFileSettings {
             pack: self.pack,
             pattern: self.pattern.pattern,
             pattern_type: self.pattern.pattern_type,
+            rule_name: self.pattern.name,
+            simple_folder,
+            simple_extension,
             tex_optimize: self.tex_optimize,
             tex: self.tex.into_runtime()?,
             nif_optimize: self.nif_optimize,
@@ -491,6 +779,7 @@ impl Profile {
             bsa_remove_files: true,
             bsa_allow_compression: true,
             bsa_make_overrides: false,
+            bsa_max_size_mb: 0,
             dry_run: false,
             gpu_index: 0,
             optimization_mode: OptimizationMode::SingleMod,
@@ -566,6 +855,7 @@ impl Profile {
             bsa_remove_files: self.bsa_remove_files,
             bsa_allow_compression: self.bsa_allow_compression,
             bsa_make_overrides: self.bsa_make_overrides,
+            bsa_max_size_mb: self.bsa_max_size_mb,
             dry_run: self.dry_run,
             target_game: self.target_game.code(),
             per_file_settings,
@@ -579,15 +869,23 @@ impl Profile {
 }
 
 fn default_settings() -> Settings {
+    let gui = GuiSettings {
+        workspace: Some(Workspace::QuickTasks),
+        quick_target_game: Some(Game::Sse),
+        ..GuiSettings::default()
+    };
+    let profiles = vec![
+        ("FNV".to_owned(), Profile::for_game(Game::Fnv)),
+        ("SSE".to_owned(), Profile::for_game(Game::Sse)),
+        ("SLE".to_owned(), Profile::for_game(Game::Sle)),
+        ("FO4NG".to_owned(), Profile::for_game(Game::Fo4)),
+        ("Starfield".to_owned(), Profile::for_game(Game::Starfield)),
+    ];
+    let run_context = RunContext::from_profile(&profiles[0].1);
     Settings {
-        gui: GuiSettings::default(),
-        profiles_: vec![
-            ("FNV".to_owned(), Profile::for_game(Game::Fnv)),
-            ("SSE".to_owned(), Profile::for_game(Game::Sse)),
-            ("SLE".to_owned(), Profile::for_game(Game::Sle)),
-            ("FO4NG".to_owned(), Profile::for_game(Game::Fo4)),
-            ("Starfield".to_owned(), Profile::for_game(Game::Starfield)),
-        ],
+        gui,
+        run_context: Some(run_context),
+        profiles_: profiles,
         current_profile_index_: 0,
     }
 }
@@ -730,10 +1028,10 @@ fn settings_from_file_checked(path: &Path) -> Result<Settings, String> {
             ));
         }
     };
-    let settings = serde_json::from_slice::<Settings>(&bytes)
+    let mut settings = serde_json::from_slice::<Settings>(&bytes)
         .map_err(|error| format!("CAO settings {} are invalid JSON: {error}", path.display()))?;
     settings
-        .validate()
+        .migrate_legacy_settings()
         .map_err(|error| format!("CAO settings {} are invalid: {error}", path.display()))?;
     settings
         .validate_profiles()
@@ -762,8 +1060,8 @@ pub(super) fn current_profile_name_for_gui() -> Result<String, String> {
 pub(super) fn gui_preferences_for_gui() -> Result<GuiPreferences, String> {
     let settings = settings_from_file_checked(&settings_path())?;
     Ok(GuiPreferences {
-        mode: settings.gui.gui_mode,
-        remember_mode: settings.gui.remember_gui_mode,
+        workspace: settings.workspace(),
+        quick_target_game: settings.quick_target_game(),
         theme: settings.gui.gui_theme,
         selected_pattern: settings.gui.selected_pattern,
     })
@@ -772,10 +1070,26 @@ pub(super) fn gui_preferences_for_gui() -> Result<GuiPreferences, String> {
 pub(super) fn save_gui_preferences_for_gui(preferences: GuiPreferences) -> Result<(), String> {
     let path = settings_path();
     let mut settings = settings_from_file_checked(&path)?;
-    settings.gui.gui_mode = preferences.mode;
-    settings.gui.remember_gui_mode = preferences.remember_mode;
+    settings.gui.workspace = Some(preferences.workspace);
+    settings.gui.quick_target_game = Some(preferences.quick_target_game);
+    settings.gui.gui_mode = match preferences.workspace {
+        Workspace::QuickTasks => GuiMode::QuickOptimize,
+        Workspace::Customize => GuiMode::Advanced,
+    };
     settings.gui.gui_theme = preferences.theme;
     settings.gui.selected_pattern = preferences.selected_pattern;
+    save_rule_change(&settings)
+}
+
+pub(super) fn run_context_for_gui() -> Result<RunContext, String> {
+    let settings = settings_from_file_checked(&settings_path())?;
+    Ok(settings.run_context().clone())
+}
+
+pub(super) fn save_run_context_for_gui(run_context: RunContext) -> Result<(), String> {
+    let path = settings_path();
+    let mut settings = settings_from_file_checked(&path)?;
+    settings.run_context = Some(run_context);
     save_rule_change(&settings)
 }
 
@@ -820,6 +1134,8 @@ pub(super) fn import_profile_for_gui(path: &Path) -> Result<(String, Vec<String>
         return Err(format!("A profile named '{name}' already exists."));
     }
     profile.input_path.clear();
+    profile.optimization_mode = OptimizationMode::SingleMod;
+    profile.dry_run = false;
     profile.mods_blacklist.clear();
     settings.profiles_.push((name.clone(), profile));
     settings.current_profile_index_ = settings.profiles_.len() - 1;
@@ -838,20 +1154,23 @@ pub(super) fn import_profile_for_gui(path: &Path) -> Result<(String, Vec<String>
 
 pub(super) fn export_profile_for_gui(name: &str, path: &Path) -> Result<(), String> {
     let settings = settings_from_file_checked(&settings_path())?;
-    let profile = settings
+    let mut profile = settings
         .profiles_
         .iter()
         .find(|(existing, _)| existing == name)
-        .map(|(_, profile)| profile)
+        .map(|(_, profile)| profile.clone())
         .ok_or_else(|| format!("Profile not found: {name}"))?;
-    let contents = serde_json::to_vec_pretty(profile)
+    settings.run_context().apply_to(&mut profile);
+    let contents = serde_json::to_vec_pretty(&profile)
         .map_err(|error| format!("Failed to serialize profile '{name}': {error}"))?;
     fs::write(path, contents)
         .map_err(|error| format!("Failed to export profile to {}: {error}", path.display()))
 }
 
 fn write_settings_file(path: &Path, settings: &Settings) -> Result<(), String> {
-    let contents = serde_json::to_vec_pretty(settings)
+    let mut serializable = settings.clone();
+    serializable.synchronize_legacy_fields();
+    let contents = serde_json::to_vec_pretty(&serializable)
         .map_err(|error| format!("Failed to serialize CAO settings: {error}"))?;
     let temporary_path = path.with_extension(format!("json.tmp.{}", std::process::id()));
     fs::write(&temporary_path, contents).map_err(|error| {
@@ -907,13 +1226,12 @@ fn set_operation(enabled: bool, is_default: bool, value: &mut u8) {
     }
 }
 
-fn apply_job_operations(
+fn apply_profile_operations(
     profile: &mut Profile,
     game: Game,
     operations: &JobOperations,
 ) -> Result<(), String> {
     profile.target_game = game;
-    profile.dry_run = operations.dry_run;
     profile.bsa_operation = match operations.archive {
         ArchiveJobOperation::None => None,
         ArchiveJobOperation::Create => Some(BsaOperation::Create),
@@ -923,6 +1241,7 @@ fn apply_job_operations(
     profile.bsa_allow_compression = operations.compress_archives;
     profile.bsa_make_dummy_plugins = operations.make_dummy_plugins;
     profile.bsa_make_overrides = operations.make_overrides;
+    profile.bsa_max_size_mb = operations.bsa_max_size_mb;
 
     let update_game = |settings: &mut PerFileSettings| {
         settings.tex.game = game;
@@ -978,6 +1297,7 @@ fn operations_from_profile(profile: &Profile) -> Result<JobOperations, String> {
             Some(BsaOperation::Extract) => ArchiveJobOperation::Extract,
             None => ArchiveJobOperation::None,
         },
+        bsa_max_size_mb: profile.bsa_max_size_mb,
         dry_run: profile.dry_run,
         pack: defaults.pack,
         remove_packed_files: profile.bsa_remove_files,
@@ -990,6 +1310,39 @@ fn operations_from_profile(profile: &Profile) -> Result<JobOperations, String> {
         make_overrides: profile.bsa_make_overrides,
         texture_resize: resize_options(&defaults.tex.resize)?,
     })
+}
+
+pub(super) fn quick_task_operations(
+    game: Game,
+    task: QuickTask,
+    remove_packed_files: bool,
+    dry_run: bool,
+) -> Result<JobOperations, String> {
+    let profile = Profile::for_game(game);
+    let mut operations = operations_from_profile(&profile)?;
+    operations.dry_run = dry_run;
+    match task {
+        QuickTask::PrepareSkyrimAssets => {
+            operations.archive = ArchiveJobOperation::None;
+        }
+        QuickTask::ExtractBsa => {
+            operations.archive = ArchiveJobOperation::Extract;
+            operations.assets.clear();
+            operations.pack = false;
+            operations.remove_packed_files = false;
+            operations.make_dummy_plugins = false;
+            operations.make_overrides = false;
+        }
+        QuickTask::CreateBsa => {
+            operations.archive = ArchiveJobOperation::Create;
+            operations.assets.clear();
+            operations.pack = true;
+            operations.remove_packed_files = remove_packed_files;
+            operations.make_dummy_plugins = true;
+            operations.make_overrides = false;
+        }
+    }
+    Ok(operations)
 }
 
 fn resize_summary(resize: &ResizeVariant) -> String {
@@ -1029,9 +1382,6 @@ pub(super) fn profile_defaults_for_gui(name: &str) -> Result<ProfileDefaults, St
     Ok(ProfileDefaults {
         target_game: profile.target_game,
         operations: operations_from_profile(&profile)?,
-        dry_run: profile.dry_run,
-        input_path: profile.input_path,
-        several_mods: profile.optimization_mode == OptimizationMode::SeveralMods,
         texture_resize: resize_options(&profile.base_per_file_settings.tex.resize)?,
         texture_resize_summary: resize_summary(&profile.base_per_file_settings.tex.resize),
     })
@@ -1048,7 +1398,20 @@ pub(super) fn runtime_profile_for_job(
         .into_iter()
         .find(|(existing, _)| existing == name)
         .ok_or_else(|| format!("Profile not found: {name}"))?;
-    apply_job_operations(&mut profile, target_game, &operations)?;
+    apply_profile_operations(&mut profile, target_game, &operations)?;
+    profile.dry_run = operations.dry_run;
+    let mut runtime = profile.into_runtime()?;
+    runtime.optimization_mode = 0;
+    Ok(runtime)
+}
+
+pub(super) fn runtime_profile_for_quick_task(
+    target_game: Game,
+    operations: JobOperations,
+) -> Result<RuntimeProfile, String> {
+    let mut profile = Profile::for_game(target_game);
+    apply_profile_operations(&mut profile, target_game, &operations)?;
+    profile.dry_run = operations.dry_run;
     let mut runtime = profile.into_runtime()?;
     runtime.optimization_mode = 0;
     Ok(runtime)
@@ -1059,8 +1422,6 @@ pub(super) fn save_profile_for_job(
     source_name: &str,
     target_game: Game,
     operations: JobOperations,
-    input_path: &str,
-    several_mods: bool,
 ) -> Result<Vec<String>, String> {
     let name = name.trim();
     if name.is_empty() {
@@ -1089,13 +1450,7 @@ pub(super) fn save_profile_for_job(
         settings.profiles_.len() - 1
     };
 
-    apply_job_operations(&mut settings.profiles_[index].1, target_game, &operations)?;
-    settings.profiles_[index].1.input_path = input_path.to_owned();
-    settings.profiles_[index].1.optimization_mode = if several_mods {
-        OptimizationMode::SeveralMods
-    } else {
-        OptimizationMode::SingleMod
-    };
+    apply_profile_operations(&mut settings.profiles_[index].1, target_game, &operations)?;
     settings.current_profile_index_ = index;
     settings.validate()?;
     settings.validate_profiles()?;
@@ -1144,15 +1499,67 @@ pub(super) fn file_rules_for_gui(profile_name: &str) -> Result<Vec<FileRule>, St
     Ok(profile
         .per_file_settings
         .into_iter()
-        .map(|rule| FileRule {
-            pattern: rule.pattern.pattern,
-            kind: if rule.pattern.pattern_type == 0 {
-                FilePatternKind::Glob
-            } else {
-                FilePatternKind::RegularExpression
-            },
-        })
+        .map(|rule| file_rule_from_pattern(rule.pattern))
         .collect())
+}
+
+fn file_rule_from_pattern(pattern: Pattern) -> FileRule {
+    FileRule {
+        pattern: pattern.pattern,
+        kind: match pattern.pattern_type {
+            2 => FilePatternKind::FolderAndExtension,
+            1 => FilePatternKind::RegularExpression,
+            _ => FilePatternKind::Glob,
+        },
+        name: pattern.name,
+        folder: pattern.folder.unwrap_or_default(),
+        extension: pattern.extension.unwrap_or_default(),
+    }
+}
+
+fn pattern_from_file_rule(rule: &FileRule) -> Result<Pattern, String> {
+    let name = rule.name.trim();
+    match rule.kind {
+        FilePatternKind::FolderAndExtension => {
+            Pattern::simple_rule(&rule.folder, &rule.extension, name)
+        }
+        FilePatternKind::Glob => {
+            let pattern = rule.pattern.trim();
+            if pattern.is_empty() {
+                return Err("A glob file rule cannot be empty.".to_owned());
+            }
+            let mut pattern = Pattern::wildcard(pattern);
+            pattern.name = name.to_owned();
+            Ok(pattern)
+        }
+        FilePatternKind::RegularExpression => {
+            let pattern = rule.pattern.trim();
+            if pattern.is_empty() {
+                return Err("A regular-expression file rule cannot be empty.".to_owned());
+            }
+            let mut pattern = Pattern::regex(pattern);
+            pattern.name = name.to_owned();
+            Ok(pattern)
+        }
+    }
+}
+
+pub(super) fn make_file_rule(
+    kind: FilePatternKind,
+    pattern: &str,
+    name: &str,
+    folder: &str,
+    extension: &str,
+) -> Result<FileRule, String> {
+    let rule = FileRule {
+        pattern: pattern.trim().to_owned(),
+        kind,
+        name: name.trim().to_owned(),
+        folder: folder.trim().to_owned(),
+        extension: extension.trim().to_owned(),
+    };
+    let pattern = pattern_from_file_rule(&rule)?;
+    Ok(file_rule_from_pattern(pattern))
 }
 
 fn file_rule_options(settings: &PerFileSettings) -> Result<FileRuleOptions, String> {
@@ -1238,29 +1645,44 @@ fn pattern_type(kind: FilePatternKind) -> u8 {
     match kind {
         FilePatternKind::Glob => 0,
         FilePatternKind::RegularExpression => 1,
+        FilePatternKind::FolderAndExtension => 2,
     }
 }
 
-fn add_rule_to_profile(profile: &mut Profile, rule: FileRule) -> Result<(), String> {
-    let pattern = rule.pattern.trim();
-    if pattern.is_empty() {
-        return Err("A file rule pattern cannot be empty.".to_owned());
-    }
-    let pattern_type = pattern_type(rule.kind);
+fn add_rule_to_profile_with_source(
+    profile: &mut Profile,
+    rule: FileRule,
+    copy_from: Option<&FileRule>,
+) -> Result<(), String> {
+    let pattern = pattern_from_file_rule(&rule)?;
     if profile.per_file_settings.iter().any(|existing| {
-        existing.pattern.pattern == pattern && existing.pattern.pattern_type == pattern_type
+        existing.pattern.pattern == pattern.pattern
+            || (!pattern.name.is_empty() && existing.pattern.name == pattern.name)
     }) {
-        return Err("This profile already contains that pattern.".to_owned());
+        return Err("This profile already contains that file rule or rule name.".to_owned());
     }
 
     let mut updated = profile.clone();
-    let mut new_rule = updated.base_per_file_settings.clone();
-    new_rule.pattern.pattern = pattern.to_owned();
-    new_rule.pattern.pattern_type = pattern_type;
-    updated.per_file_settings.push(new_rule);
+    let mut new_rule = if let Some(copy_from) = copy_from {
+        updated
+            .per_file_settings
+            .iter()
+            .find(|existing| existing.pattern.pattern == copy_from.pattern)
+            .cloned()
+            .ok_or_else(|| format!("Settings source no longer exists: {}", copy_from.pattern))?
+    } else {
+        updated.base_per_file_settings.clone()
+    };
+    new_rule.pattern = pattern;
+    updated.per_file_settings.insert(0, new_rule);
     updated.validate()?;
     *profile = updated;
     Ok(())
+}
+
+#[cfg(test)]
+fn add_rule_to_profile(profile: &mut Profile, rule: FileRule) -> Result<(), String> {
+    add_rule_to_profile_with_source(profile, rule, None)
 }
 
 fn update_rule_in_profile(
@@ -1268,12 +1690,8 @@ fn update_rule_in_profile(
     old_rule: &FileRule,
     new_rule: FileRule,
 ) -> Result<(), String> {
-    let pattern = new_rule.pattern.trim();
-    if pattern.is_empty() {
-        return Err("A file rule pattern cannot be empty.".to_owned());
-    }
+    let new_pattern = pattern_from_file_rule(&new_rule)?;
     let old_type = pattern_type(old_rule.kind);
-    let new_type = pattern_type(new_rule.kind);
     let mut updated = profile.clone();
     let index = updated
         .per_file_settings
@@ -1289,14 +1707,13 @@ fn update_rule_in_profile(
         .enumerate()
         .any(|(other, existing)| {
             other != index
-                && existing.pattern.pattern == pattern
-                && existing.pattern.pattern_type == new_type
+                && (existing.pattern.pattern == new_pattern.pattern
+                    || (!new_pattern.name.is_empty() && existing.pattern.name == new_pattern.name))
         })
     {
-        return Err("This profile already contains that pattern.".to_owned());
+        return Err("This profile already contains that file rule or rule name.".to_owned());
     }
-    updated.per_file_settings[index].pattern.pattern = pattern.to_owned();
-    updated.per_file_settings[index].pattern.pattern_type = new_type;
+    updated.per_file_settings[index].pattern = new_pattern;
     updated.validate()?;
     *profile = updated;
     Ok(())
@@ -1354,6 +1771,7 @@ fn save_rule_change(settings: &Settings) -> Result<(), String> {
 pub(super) fn add_file_rule_for_gui(
     profile_name: &str,
     rule: FileRule,
+    copy_from: Option<&FileRule>,
 ) -> Result<Vec<FileRule>, String> {
     let mut settings = settings_from_file_checked(&settings_path())?;
     let (_, profile) = settings
@@ -1361,7 +1779,7 @@ pub(super) fn add_file_rule_for_gui(
         .iter_mut()
         .find(|(existing, _)| existing == profile_name)
         .ok_or_else(|| format!("Profile not found: {profile_name}"))?;
-    add_rule_to_profile(profile, rule)?;
+    add_rule_to_profile_with_source(profile, rule, copy_from)?;
     save_rule_change(&settings)?;
     file_rules_for_gui(profile_name)
 }
@@ -1420,10 +1838,9 @@ pub(super) fn runtime_profile_for_name(name: &str) -> Result<(PathBuf, RuntimePr
         .iter()
         .find(|(existing, _)| existing == name)
         .ok_or_else(|| format!("Profile not found: {name}"))?;
-    Ok((
-        PathBuf::from(&profile.input_path),
-        profile.clone().into_runtime()?,
-    ))
+    let mut profile = profile.clone();
+    settings.run_context().apply_to(&mut profile);
+    Ok((PathBuf::from(&profile.input_path), profile.into_runtime()?))
 }
 
 pub(super) fn runtime_profile_from_file(path: &Path) -> Result<(PathBuf, RuntimeProfile), String> {
@@ -1453,11 +1870,13 @@ mod tests {
 
     use super::{
         APP_NAME, ArchiveJobOperation, AssetOperation, BsaOperation, FilePatternKind, FileRule,
-        Game, GuiMode, GuiTheme, JobOperations, Profile, ResizeVariant, RuleMove,
-        TextureResizeOptions, add_rule_to_profile, application_directory, apply_job_operations,
+        Game, GuiMode, GuiTheme, JobOperations, OptimizationMode, Pattern, Profile, QuickTask,
+        ResizeVariant, RuleMove, RunContext, TextureResizeOptions, Workspace, add_rule_to_profile,
+        add_rule_to_profile_with_source, application_directory, apply_profile_operations,
         default_runtime_profile, default_settings, delete_rule_from_profile, load_profile_file,
-        move_rule_in_profile, operations_from_profile, resize_options, resize_variant,
-        runtime_profile_from_file, settings_from_file, update_rule_in_profile,
+        make_file_rule, move_rule_in_profile, operations_from_profile, quick_task_operations,
+        resize_options, resize_variant, runtime_profile_from_file, settings_from_file,
+        update_rule_in_profile, write_settings_file,
     };
 
     #[test]
@@ -1495,7 +1914,7 @@ mod tests {
             value["per_file_settings_"][0]["pattern"]["pattern"],
             "textures/landscape/lod/*.dds"
         );
-        assert_eq!(value["per_file_settings_"][1]["pattern"]["type"], 1);
+        assert_eq!(value["per_file_settings_"][1]["pattern"]["type"], "regex");
         assert_eq!(value["per_file_settings_"][3]["tex"]["resize"]["index"], 2);
         assert_eq!(
             value["per_file_settings_"][3]["tex"]["resize"]["value"],
@@ -1521,6 +1940,19 @@ mod tests {
     }
 
     #[test]
+    fn existing_profiles_default_to_the_game_archive_size_limit() {
+        let profile = Profile::for_game(Game::Sse);
+        let mut serialized = serde_json::to_value(&profile).unwrap();
+        serialized
+            .as_object_mut()
+            .unwrap()
+            .remove("bsa_max_size_mb");
+        let loaded: Profile = serde_json::from_value(serialized).unwrap();
+        assert_eq!(loaded.bsa_max_size_mb, 0);
+        assert_eq!(loaded.into_runtime().unwrap().bsa_max_size_mb, 0);
+    }
+
+    #[test]
     fn profile_runtime_conversion_keeps_remove_files_default_and_rule_order() {
         let profile = Profile::for_game(Game::Fnv);
         let runtime = profile.into_runtime().unwrap();
@@ -1538,6 +1970,35 @@ mod tests {
     }
 
     #[test]
+    fn quick_task_operations_are_scoped_and_preserve_sources_by_default() {
+        let prepare =
+            quick_task_operations(Game::Sse, QuickTask::PrepareSkyrimAssets, false, false)
+                .expect("build prepare task");
+        assert_eq!(prepare.archive, ArchiveJobOperation::None);
+        assert!(prepare.assets.contains(&AssetOperation::Meshes));
+        assert!(prepare.assets.contains(&AssetOperation::Textures));
+
+        let extract = quick_task_operations(Game::Sse, QuickTask::ExtractBsa, false, false)
+            .expect("build extract task");
+        assert_eq!(extract.archive, ArchiveJobOperation::Extract);
+        assert!(extract.assets.is_empty());
+        assert!(!extract.remove_packed_files);
+
+        let create = quick_task_operations(Game::Sse, QuickTask::CreateBsa, false, false)
+            .expect("build create task");
+        assert_eq!(create.archive, ArchiveJobOperation::Create);
+        assert!(create.assets.is_empty());
+        assert!(create.pack);
+        assert!(!create.remove_packed_files);
+        assert!(create.make_dummy_plugins);
+
+        let destructive_create =
+            quick_task_operations(Game::Sse, QuickTask::CreateBsa, true, false)
+                .expect("build opted-in create task");
+        assert!(destructive_create.remove_packed_files);
+    }
+
+    #[test]
     fn settings_reader_preserves_gui_preferences_and_falls_back_on_invalid_files() {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let path = std::env::temp_dir().join(format!(
@@ -1546,6 +2007,10 @@ mod tests {
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         let mut legacy: Value = serde_json::to_value(default_settings()).unwrap();
+        legacy.as_object_mut().unwrap().remove("run_context");
+        legacy["profiles_"][0][1]["input_path"] = json!("legacy-mod-folder");
+        legacy["profiles_"][0][1]["optimization_mode"] = json!("SeveralMods");
+        legacy["profiles_"][0][1]["dry_run"] = json!(true);
         legacy["gui"] = json!({
             "gui_theme": "Dark",
             "remember_gui_mode": false,
@@ -1560,6 +2025,34 @@ mod tests {
         assert_eq!(loaded.gui.gui_mode, GuiMode::QuickOptimize);
         assert!(!loaded.gui.remember_gui_mode);
         assert_eq!(loaded.gui.gui_theme, GuiTheme::Dark);
+        assert_eq!(loaded.workspace(), Workspace::QuickTasks);
+        assert_eq!(loaded.quick_target_game(), Game::Sse);
+        assert_eq!(loaded.run_context().input_path, "legacy-mod-folder");
+        assert_eq!(
+            loaded.run_context().optimization_mode,
+            OptimizationMode::SeveralMods
+        );
+        assert!(loaded.run_context().dry_run);
+
+        let mut updated = loaded;
+        updated.run_context = Some(RunContext {
+            input_path: "shared-mod-folder".to_owned(),
+            optimization_mode: OptimizationMode::SingleMod,
+            dry_run: false,
+        });
+        updated.gui.workspace = Some(Workspace::Customize);
+        updated.gui.quick_target_game = Some(Game::Sle);
+        updated.current_profile_index_ = 1;
+        write_settings_file(&path, &updated).unwrap();
+        let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved["run_context"]["input_path"], "shared-mod-folder");
+        assert_eq!(saved["gui"]["workspace"], "Customize");
+        assert_eq!(saved["gui"]["gui_mode"], "Advanced");
+        assert_eq!(saved["gui"]["quick_target_game"], "sle");
+        assert_eq!(saved["profiles_"][1][1]["input_path"], "shared-mod-folder");
+        assert_eq!(saved["profiles_"][1][1]["optimization_mode"], "SingleMod");
+        assert!(!saved["profiles_"][1][1]["dry_run"].as_bool().unwrap());
+        assert_eq!(saved["profiles_"][0][1]["input_path"], "legacy-mod-folder");
 
         fs::write(&path, b"{").unwrap();
         let fallback = settings_from_file(&path);
@@ -1599,29 +2092,32 @@ mod tests {
         let broad = FileRule {
             pattern: "*.dds".to_owned(),
             kind: FilePatternKind::Glob,
+            ..FileRule::default()
         };
         let narrow = FileRule {
             pattern: "textures/interface/*.dds".to_owned(),
             kind: FilePatternKind::Glob,
+            ..FileRule::default()
         };
         add_rule_to_profile(&mut profile, broad.clone()).unwrap();
         add_rule_to_profile(&mut profile, narrow.clone()).unwrap();
-        assert_eq!(profile.per_file_settings[0].pattern.pattern, "*.dds");
-        assert_eq!(
-            profile.per_file_settings[1].pattern.pattern,
-            "textures/interface/*.dds"
-        );
-
-        move_rule_in_profile(&mut profile, &narrow, RuleMove::Up).unwrap();
         assert_eq!(
             profile.per_file_settings[0].pattern.pattern,
             "textures/interface/*.dds"
         );
         assert_eq!(profile.per_file_settings[1].pattern.pattern, "*.dds");
 
+        move_rule_in_profile(&mut profile, &broad, RuleMove::Up).unwrap();
+        assert_eq!(profile.per_file_settings[0].pattern.pattern, "*.dds");
+        assert_eq!(
+            profile.per_file_settings[1].pattern.pattern,
+            "textures/interface/*.dds"
+        );
+
         let invalid = FileRule {
             pattern: "[".to_owned(),
             kind: FilePatternKind::RegularExpression,
+            ..FileRule::default()
         };
         assert!(add_rule_to_profile(&mut profile, invalid).is_err());
         assert_eq!(profile.per_file_settings.len(), 2);
@@ -1632,15 +2128,122 @@ mod tests {
     }
 
     #[test]
+    fn named_folder_extension_rules_round_trip_and_match_path_components() {
+        let mut profile = Profile::for_game(Game::Sse);
+        let rule = make_file_rule(
+            FilePatternKind::FolderAndExtension,
+            "",
+            "Interface textures",
+            "textures\\interface",
+            "dds",
+        )
+        .unwrap();
+        assert_eq!(rule.folder, "textures/interface");
+        assert_eq!(rule.extension, ".dds");
+        add_rule_to_profile(&mut profile, rule.clone()).unwrap();
+
+        let stored = &profile.per_file_settings[0].pattern;
+        assert_eq!(stored.pattern_type, 2);
+        assert_eq!(stored.name, "Interface textures");
+        assert_eq!(stored.folder.as_deref(), Some("textures/interface"));
+        assert_eq!(stored.extension.as_deref(), Some(".dds"));
+        let serialized = serde_json::to_value(stored).unwrap();
+        assert_eq!(serialized["type"], "simple");
+        assert_eq!(serialized["name"], "Interface textures");
+        let deserialized: Pattern = serde_json::from_value(serialized).unwrap();
+        assert_eq!(deserialized.pattern, stored.pattern);
+
+        let runtime = profile.into_runtime().unwrap();
+        assert_eq!(runtime.per_file_settings[0].pattern_type, 2);
+        assert!(
+            crate::manager::explain_rule_for_path(&runtime, "meshes/interface/menu.dds", Some(0))
+                .unwrap()
+                .contains("does not match")
+        );
+        assert!(
+            crate::manager::explain_rule_for_path(&runtime, "textures/interface/menu.dds", Some(0))
+                .unwrap()
+                .contains("first matching rule")
+        );
+        assert!(
+            crate::manager::explain_rule_for_path(
+                &runtime,
+                "mods/Example/textures/interface/sub/MENU.DDS",
+                Some(0)
+            )
+            .unwrap()
+            .contains("first matching rule")
+        );
+        assert!(
+            crate::manager::explain_rule_for_path(
+                &runtime,
+                "textures/interface_backup/menu.dds",
+                Some(0)
+            )
+            .unwrap()
+            .contains("does not match")
+        );
+    }
+
+    #[test]
+    fn pattern_reader_accepts_legacy_numeric_and_current_string_types() {
+        let legacy: Pattern = serde_json::from_value(json!({"pattern": "*.dds", "type": 0}))
+            .expect("read legacy numeric glob type");
+        let current: Pattern = serde_json::from_value(json!({
+            "pattern": "textures/.*\\.dds",
+            "type": "regex"
+        }))
+        .expect("read string regex type");
+        assert_eq!(legacy.pattern_type, 0);
+        assert_eq!(current.pattern_type, 1);
+    }
+
+    #[test]
+    fn new_file_rules_copy_options_from_the_selected_source() {
+        let mut profile = Profile::for_game(Game::Sse);
+        let source = make_file_rule(
+            FilePatternKind::Glob,
+            "textures/source/*.dds",
+            "Source",
+            "",
+            "",
+        )
+        .unwrap();
+        add_rule_to_profile(&mut profile, source.clone()).unwrap();
+        profile.per_file_settings[0].pack = false;
+        profile.per_file_settings[0].tex_optimize = 0;
+        profile.per_file_settings[0].tex.compress = true;
+
+        let new_rule = make_file_rule(
+            FilePatternKind::FolderAndExtension,
+            "",
+            "Copied",
+            "textures/copied",
+            ".dds",
+        )
+        .unwrap();
+        add_rule_to_profile_with_source(&mut profile, new_rule.clone(), Some(&source)).unwrap();
+
+        let copied = &profile.per_file_settings[0];
+        assert_eq!(copied.pattern.pattern, new_rule.pattern);
+        assert_eq!(copied.pattern.name, "Copied");
+        assert!(!copied.pack);
+        assert_eq!(copied.tex_optimize, 0);
+        assert!(copied.tex.compress);
+    }
+
+    #[test]
     fn profile_rule_editor_can_rename_rules_without_losing_settings() {
         let mut profile = Profile::for_game(Game::Sse);
         let original = FileRule {
             pattern: "textures/interface/*.dds".to_owned(),
             kind: FilePatternKind::Glob,
+            ..FileRule::default()
         };
         let renamed = FileRule {
             pattern: "textures/ui/*.dds".to_owned(),
             kind: FilePatternKind::Glob,
+            ..FileRule::default()
         };
         add_rule_to_profile(&mut profile, original.clone()).unwrap();
         let settings = profile
@@ -1666,17 +2269,18 @@ mod tests {
         let duplicate = FileRule {
             pattern: "*.dds".to_owned(),
             kind: FilePatternKind::Glob,
+            ..FileRule::default()
         };
         add_rule_to_profile(&mut profile, duplicate.clone()).unwrap();
         assert!(update_rule_in_profile(&mut profile, &renamed, duplicate.clone()).is_err());
         assert_eq!(profile.per_file_settings.len(), 2);
         assert_eq!(
             profile.per_file_settings[0].pattern.pattern,
-            renamed.pattern
+            duplicate.pattern
         );
         assert_eq!(
             profile.per_file_settings[1].pattern.pattern,
-            duplicate.pattern
+            renamed.pattern
         );
     }
 
@@ -1706,6 +2310,7 @@ mod tests {
         let operations = JobOperations {
             assets: [AssetOperation::Textures].into_iter().collect(),
             archive: ArchiveJobOperation::Create,
+            bsa_max_size_mb: 1536,
             dry_run: false,
             pack: false,
             remove_packed_files: false,
@@ -1718,7 +2323,7 @@ mod tests {
             make_overrides: true,
             texture_resize: TextureResizeOptions::default(),
         };
-        apply_job_operations(&mut profile, Game::Fo4, &operations).unwrap();
+        apply_profile_operations(&mut profile, Game::Fo4, &operations).unwrap();
 
         assert_eq!(profile.target_game, Game::Fo4);
         assert_eq!(profile.bsa_operation, Some(BsaOperation::Create));
@@ -1726,6 +2331,7 @@ mod tests {
         assert!(!profile.bsa_allow_compression);
         assert!(!profile.bsa_make_dummy_plugins);
         assert!(profile.bsa_make_overrides);
+        assert_eq!(profile.bsa_max_size_mb, 1536);
         assert_eq!(profile.base_per_file_settings.tex_optimize, 2);
         assert!(profile.base_per_file_settings.tex.compress);
         assert!(!profile.base_per_file_settings.tex.mipmaps);
@@ -1771,6 +2377,7 @@ mod tests {
         let rule = FileRule {
             pattern: "textures/interface/*.dds".to_owned(),
             kind: FilePatternKind::Glob,
+            ..FileRule::default()
         };
         add_rule_to_profile(&mut profile, rule.clone()).unwrap();
         profile.base_per_file_settings.tex_optimize = 0;
@@ -1783,7 +2390,7 @@ mod tests {
 
         let operations = operations_from_profile(&profile).unwrap();
         assert!(!operations.assets.contains(&AssetOperation::Textures));
-        apply_job_operations(&mut profile, Game::Sse, &operations).unwrap();
+        apply_profile_operations(&mut profile, Game::Sse, &operations).unwrap();
 
         assert_eq!(profile.base_per_file_settings.tex_optimize, 0);
         assert_eq!(

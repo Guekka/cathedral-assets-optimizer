@@ -16,6 +16,9 @@ struct RuntimePerFileSettings {
     pack: bool,
     pattern: String,
     pattern_type: u8,
+    rule_name: String,
+    simple_folder: String,
+    simple_extension: String,
     tex_optimize: u8,
     tex: RuntimeTextureSettings,
     nif_optimize: u8,
@@ -61,6 +64,7 @@ struct RuntimeProfile {
     bsa_remove_files: bool,
     bsa_allow_compression: bool,
     bsa_make_overrides: bool,
+    bsa_max_size_mb: u32,
     dry_run: bool,
     target_game: u8,
     per_file_settings: Vec<RuntimePerFileSettings>,
@@ -434,7 +438,10 @@ mod tests {
     use std::{
         fs,
         path::{Path, PathBuf},
-        sync::atomic::{AtomicUsize, Ordering},
+        sync::{
+            Arc,
+            atomic::{AtomicBool, AtomicUsize, Ordering},
+        },
     };
 
     use nifly::{
@@ -487,12 +494,16 @@ mod tests {
             bsa_remove_files: remove_files,
             bsa_allow_compression: false,
             bsa_make_overrides: make_overrides,
+            bsa_max_size_mb: 0,
             dry_run: false,
             target_game,
             per_file_settings: vec![RuntimePerFileSettings {
                 pack: true,
                 pattern: "*".to_owned(),
                 pattern_type: 0,
+                rule_name: String::new(),
+                simple_folder: String::new(),
+                simple_extension: String::new(),
                 tex_optimize: 0,
                 tex: RuntimeTextureSettings {
                     game: target_game,
@@ -800,7 +811,7 @@ mod tests {
         second.pattern = "*.dds".to_owned();
         profile.per_file_settings = vec![first, second];
 
-        let preview = manager::preview_job(&[directory.path().to_path_buf()], &profile)
+        let preview = manager::preview_job(&[directory.path().to_path_buf()], &profile, None)
             .expect("build file and processing preview");
         assert_eq!(preview.files.texture_files, 1);
         assert_eq!(preview.files.examples.len(), 1);
@@ -828,7 +839,7 @@ mod tests {
         ));
 
         let profile = runtime_profile(1, 4, true, true, true);
-        let preview = manager::preview_job(&[directory.path().to_path_buf()], &profile)
+        let preview = manager::preview_job(&[directory.path().to_path_buf()], &profile, None)
             .expect("build archive creation preview");
 
         assert!(
@@ -850,6 +861,121 @@ mod tests {
     }
 
     #[test]
+    fn archive_size_override_previews_and_dry_run_never_renames_oversized_archives() {
+        const MEBIBYTE: usize = 1024 * 1024;
+        let directory = TempDirectory::new("archive-size-override");
+        let archive_path = directory.path().join("oversized.bsa");
+        let rejected_path = directory.path().join("oversized.bsa.caobad");
+        fs::write(&archive_path, vec![0_u8; MEBIBYTE + 1]).unwrap();
+
+        let mut profile = runtime_profile(0, 4, false, false, false);
+        profile.bsa_max_size_mb = 1;
+
+        let preview = manager::preview_job(&[directory.path().to_path_buf()], &profile, None)
+            .expect("preview the size override");
+        assert!(
+            preview
+                .processing
+                .actions
+                .iter()
+                .any(|action| { action.kind == manager::PlannedActionKind::RenameOversizeArchive })
+        );
+        assert!(archive_path.exists());
+        assert!(!rejected_path.exists());
+
+        profile.dry_run = true;
+        let report = manager::run_job(
+            &[directory.path().to_path_buf()],
+            profile.clone(),
+            None,
+            |_| {},
+        )
+        .expect("dry run the size override");
+        assert_eq!(report.planned, 1);
+        assert!(archive_path.exists());
+        assert!(!rejected_path.exists());
+
+        profile.dry_run = false;
+        let report = manager::run_job(&[directory.path().to_path_buf()], profile, None, |_| {})
+            .expect("apply the size override");
+        assert_eq!(report.completed, 1);
+        assert!(!archive_path.exists());
+        assert!(rejected_path.exists());
+    }
+
+    #[test]
+    fn quick_archive_tasks_do_not_run_asset_optimization() {
+        let extract_dir = TempDirectory::new("quick-extract-task");
+        let archive_path = extract_dir.path().join("quick.bsa");
+        let broken_mesh = extract_dir.path().join("meshes/broken.nif");
+        fs::create_dir_all(broken_mesh.parent().unwrap()).unwrap();
+        fs::write(&broken_mesh, b"not a mesh").unwrap();
+        let version = bethutil::bsa::ArchiveVersion::Tes5;
+        let kind = bethutil::bsa::ArchiveType::Standard;
+        let mut archive = bethutil::bsa::Archive::new(version, kind);
+        archive
+            .insert(
+                b"readme.txt",
+                bethutil::bsa::ArchiveFile::from_contents(version, kind, b"archive member")
+                    .expect("build archive member"),
+            )
+            .expect("insert archive member");
+        archive.write_to_path(&archive_path).expect("write archive");
+
+        let extract_operations = crate::profile::quick_task_operations(
+            crate::profile::Game::Sse,
+            crate::profile::QuickTask::ExtractBsa,
+            false,
+            true,
+        )
+        .expect("build quick extraction operations");
+        let extract_profile = crate::profile::runtime_profile_for_quick_task(
+            crate::profile::Game::Sse,
+            extract_operations,
+        )
+        .expect("build quick extraction profile");
+        let extract_report = manager::run_job(
+            &[extract_dir.path().to_path_buf()],
+            extract_profile,
+            Some(crate::profile::QuickTask::ExtractBsa),
+            |_| {},
+        )
+        .expect("preview quick extraction");
+        assert_eq!(extract_report.planned, 1);
+        assert_eq!(extract_report.failed, 0);
+        assert!(archive_path.exists());
+        assert!(broken_mesh.exists());
+
+        let create_dir = TempDirectory::new("quick-create-task");
+        let create_mesh = create_dir.path().join("meshes/broken.nif");
+        fs::create_dir_all(create_mesh.parent().unwrap()).unwrap();
+        fs::write(&create_mesh, b"not a mesh").unwrap();
+        let create_operations = crate::profile::quick_task_operations(
+            crate::profile::Game::Sse,
+            crate::profile::QuickTask::CreateBsa,
+            false,
+            true,
+        )
+        .expect("build quick creation operations");
+        let create_profile = crate::profile::runtime_profile_for_quick_task(
+            crate::profile::Game::Sse,
+            create_operations,
+        )
+        .expect("build quick creation profile");
+        let create_report = manager::run_job(
+            &[create_dir.path().to_path_buf()],
+            create_profile,
+            Some(crate::profile::QuickTask::CreateBsa),
+            |_| {},
+        )
+        .expect("preview quick archive creation");
+        assert_eq!(create_report.failed, 0);
+        assert!(create_report.planned > 0);
+        assert!(create_mesh.exists());
+        assert_eq!(fs::read_dir(create_dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
     fn file_preview_uses_the_same_pack_filter_as_archive_creation() {
         let directory = TempDirectory::new("pack-rule-preview");
         let included_mesh = directory.path().join("meshes/include.nif");
@@ -867,7 +993,7 @@ mod tests {
         fallback.pack = true;
         profile.per_file_settings = vec![excluded, fallback];
 
-        let preview = manager::preview_job(&[directory.path().to_path_buf()], &profile)
+        let preview = manager::preview_job(&[directory.path().to_path_buf()], &profile, None)
             .expect("build archive inclusion preview");
         let included = preview
             .files
@@ -912,7 +1038,7 @@ mod tests {
         archive.write_to_path(&archive_path).expect("write archive");
 
         let profile = runtime_profile(2, 5, false, false, false);
-        let preview = manager::preview_job(&[directory.path().to_path_buf()], &profile)
+        let preview = manager::preview_job(&[directory.path().to_path_buf()], &profile, None)
             .expect("preview extraction job");
         assert!(
             preview
@@ -927,7 +1053,7 @@ mod tests {
         assert!(archive_path.exists());
 
         let mut events = Vec::new();
-        let report = manager::run_job(&[directory.path().to_path_buf()], profile, |event| {
+        let report = manager::run_job(&[directory.path().to_path_buf()], profile, None, |event| {
             events.push(event)
         })
         .expect("run extraction job");
@@ -958,6 +1084,7 @@ mod tests {
         let report = manager::run_job(
             &[directory.path().to_path_buf()],
             runtime_profile(0, 4, false, false, false),
+            None,
             |event| events.push(event),
         )
         .expect("run selected mod folder");
@@ -977,6 +1104,34 @@ mod tests {
             event,
             manager::RunEvent::ItemFinished(outcome)
                 if outcome.status == manager::WorkStatus::Skipped
+        )));
+    }
+
+    #[test]
+    fn cancelled_gui_run_returns_partial_results_without_starting_more_work() {
+        let directory = TempDirectory::new("cancel-run");
+        fs::write(directory.path().join("readme.txt"), b"not a CAO asset").unwrap();
+        let cancellation = Arc::new(AtomicBool::new(true));
+        let mut events = Vec::new();
+
+        let report = manager::run_job_cancellable(
+            &[directory.path().to_path_buf()],
+            runtime_profile(0, 4, false, false, false),
+            None,
+            cancellation,
+            |event| events.push(event),
+        )
+        .expect("cancel the run before work starts");
+
+        assert!(report.cancelled);
+        assert_eq!(report.completed, 0);
+        assert_eq!(report.skipped, 0);
+        assert!(events.iter().any(|event| matches!(
+            event,
+            manager::RunEvent::StageChanged {
+                stage: manager::RunStage::Cancelled,
+                ..
+            }
         )));
     }
 

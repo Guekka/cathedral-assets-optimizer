@@ -16,6 +16,12 @@ export struct ModFolderChoice {
     selected: bool,
 }
 
+export struct RuleListEntry {
+    key: string,
+    label: string,
+    count: string,
+}
+
 component NavigationTab inherits Button {
     in property <string> label;
     in property <bool> selected: false;
@@ -43,12 +49,14 @@ component ResizeControls inherits Rectangle {
 
     VerticalLayout {
         spacing: 8px;
+        alignment: start;
         HorizontalLayout {
             spacing: 8px;
             Text { text: "Resize"; color: root.primary-text-color; vertical-alignment: center; width: 110px; }
             ComboBox {
                 model: root.modes;
                 current-value <=> root.mode;
+                height: 32px;
                 enabled: root.enabled;
                 horizontal-stretch: 1;
                 selected(_) => { root.changed(); }
@@ -57,40 +65,144 @@ component ResizeControls inherits Rectangle {
         if root.mode == "By ratio": HorizontalLayout {
             spacing: 8px;
             Text { text: "Ratio"; color: root.secondary-text-color; vertical-alignment: center; width: 110px; }
-            SpinBox { value <=> root.ratio; minimum: 2; maximum: 255; step-size: 1; enabled: root.enabled; edited => { root.changed(); } }
+            SpinBox { value <=> root.ratio; minimum: 2; maximum: 255; step-size: 1; height: 32px; enabled: root.enabled; edited => { root.changed(); } }
             CheckBox { text: "Minimum size"; checked <=> root.minimum-enabled; enabled: root.enabled; toggled => { root.changed(); } }
             if root.minimum-enabled: Text { text: "Width × height"; color: root.secondary-text-color; vertical-alignment: center; }
-            if root.minimum-enabled: SpinBox { value <=> root.min-size-width; minimum: 4; maximum: 8192; step-size: 1; enabled: root.enabled; edited => { root.changed(); } }
-            if root.minimum-enabled: SpinBox { value <=> root.min-size-height; minimum: 4; maximum: 8192; step-size: 1; enabled: root.enabled; edited => { root.changed(); } }
+            if root.minimum-enabled: SpinBox { value <=> root.min-size-width; minimum: 4; maximum: 8192; step-size: 1; height: 32px; enabled: root.enabled; edited => { root.changed(); } }
+            if root.minimum-enabled: SpinBox { value <=> root.min-size-height; minimum: 4; maximum: 8192; step-size: 1; height: 32px; enabled: root.enabled; edited => { root.changed(); } }
         }
         if root.mode == "By fixed size": HorizontalLayout {
             spacing: 8px;
             Text { text: "Width × height"; color: root.secondary-text-color; vertical-alignment: center; width: 110px; }
-            SpinBox { value <=> root.width-value; minimum: 2; maximum: 8192; step-size: 1; enabled: root.enabled; edited => { root.changed(); } }
-            SpinBox { value <=> root.height-value; minimum: 2; maximum: 8192; step-size: 1; enabled: root.enabled; edited => { root.changed(); } }
+            SpinBox { value <=> root.width-value; minimum: 2; maximum: 8192; step-size: 1; height: 32px; enabled: root.enabled; edited => { root.changed(); } }
+            SpinBox { value <=> root.height-value; minimum: 2; maximum: 8192; step-size: 1; height: 32px; enabled: root.enabled; edited => { root.changed(); } }
+        }
+    }
+}
+
+component RunContextControls inherits Rectangle {
+    horizontal-stretch: 1;
+    vertical-stretch: 0;
+    height: root.several-mods ? 176px : 72px;
+    in-out property <string> input-folder: "";
+    in-out property <string> scope-mode: "One mod";
+    in-out property <bool> several-mods: false;
+    in-out property <[ModFolderChoice]> mod-folder-options: [];
+    in-out property <string> included-mods-summary: "Choose an input folder first.";
+    in-out property <bool> dry-run: false;
+    in-out property <bool> busy: false;
+    in property <color> primary-text-color: #edf1f5;
+    in property <color> secondary-text-color: #aab6c4;
+    in property <color> panel-color: #19232f;
+    in property <color> cao-border-color: #344252;
+    property <[string]> scope-modes: ["One mod", "Several mods"];
+
+    callback choose-folder();
+    callback preview-job();
+    callback run-job();
+    callback show-workflow();
+    callback scope-mode-changed(string);
+    callback scope-changed(bool);
+    callback mod-folder-toggled(string);
+    callback dry-run-changed(bool);
+    callback configuration-changed();
+
+    background: transparent;
+    VerticalLayout {
+        spacing: 8px;
+        alignment: start;
+
+        HorizontalLayout {
+            height: 32px;
+            vertical-stretch: 0;
+            spacing: 8px;
+            Text { text: "Input folder"; color: root.primary-text-color; width: 72px; vertical-alignment: center; }
+            LineEdit {
+                text <=> root.input-folder;
+                horizontal-stretch: 1;
+                placeholder-text: "Choose a mod folder or parent folder…";
+                enabled: !root.busy;
+                accepted(_) => { root.scope-changed(root.several-mods); root.configuration-changed(); }
+            }
+            Button { text: "Browse…"; enabled: !root.busy; clicked => { root.choose-folder(); } }
+        }
+
+        HorizontalLayout {
+            height: 32px;
+            vertical-stretch: 0;
+            spacing: 8px;
+            Text { text: "Scope"; color: root.primary-text-color; width: 72px; vertical-alignment: center; }
+            ComboBox {
+                model: root.scope-modes;
+                current-value <=> root.scope-mode;
+                width: 170px;
+                height: 32px;
+                enabled: !root.busy;
+                selected(value) => { root.scope-mode-changed(value); root.configuration-changed(); }
+            }
+            Text { text: root.included-mods-summary; color: root.secondary-text-color; vertical-alignment: center; horizontal-stretch: 1; wrap: word-wrap; }
+            CheckBox {
+                text: "Dry run";
+                checked <=> root.dry-run;
+                enabled: !root.busy;
+                toggled => { root.dry-run-changed(root.dry-run); root.configuration-changed(); }
+            }
+            Button { text: "Preview"; enabled: !root.busy; clicked => { root.preview-job(); } }
+            Button {
+                text: root.busy ? "Workflow…" : "Run";
+                clicked => {
+                    if root.busy { root.show-workflow(); }
+                    else { root.run-job(); }
+                }
+            }
+        }
+
+        if root.several-mods: Rectangle {
+            height: 92px;
+            vertical-stretch: 0;
+            border-radius: 8px;
+            border-width: 1px;
+            border-color: root.cao-border-color;
+            background: root.panel-color;
+            ScrollView {
+                horizontal-stretch: 1;
+                height: parent.height;
+                VerticalLayout {
+                    padding: 8px;
+                    spacing: 2px;
+                    alignment: start;
+                    for folder in root.mod-folder-options: CheckBox {
+                        text: folder.name;
+                        checked: folder.selected;
+                        enabled: !root.busy;
+                        toggled => { root.mod-folder-toggled(folder.path); root.configuration-changed(); }
+                    }
+                }
+            }
         }
     }
 }
 
 export component MainWindow inherits Window {
     title: "Cathedral Assets Optimizer";
+    background: root.window-color;
     preferred-width: 860px;
     preferred-height: 520px;
     min-width: 760px;
     min-height: 460px;
 
     in-out property <string> input-folder: "";
-    in-out property <string> task: "Custom";
+    in-out property <string> workspace: "Quick tasks";
+    in-out property <string> quick-task: "Prepare Skyrim assets";
+    in-out property <string> quick-target-game: "Skyrim SE";
     in-out property <string> target-game: "Fallout: New Vegas";
     in-out property <string> archive-operation: "None";
     in-out property <string> profile-name: "FNV";
-    in-out property <string> gui-mode: "Advanced";
     in-out property <string> options-action: "Options";
-    in-out property <bool> remember-gui-mode: false;
     in-out property <bool> dark-theme: true;
     in-out property <string> scope-mode: "One mod";
     in-out property <string> settings-context: "Everything else (default)";
-    in-out property <string> active-tab: "bsa";
+    in-out property <string> active-tab: "overview";
     in-out property <bool> dry-run: false;
     in-out property <bool> include-meshes: true;
     in-out property <bool> include-textures: true;
@@ -106,12 +218,17 @@ export component MainWindow inherits Window {
     in-out property <bool> several-mods: false;
     in-out property <[ModFolderChoice]> mod-folder-options: [];
     in-out property <bool> remove-packed-files: true;
+    in-out property <bool> quick-remove-packed-files: false;
+    in-out property <int> bsa-max-size-mb: 0;
     in-out property <bool> busy: false;
     in-out property <string> included-mods-summary: "One mod folder selected.";
     in-out property <string> texture-resize-summary: "No resize";
-    in-out property <[string]> profile-rules: [];
+    in-out property <[RuleListEntry]> profile-rules: [];
     in-out property <[string]> rule-contexts: ["Everything else (default)"];
+    in-out property <string> default-rule-count: "";
     in-out property <string> selected-rule: "";
+    in-out property <string> rule-copy-source: "Everything else (default)";
+    in-out property <string> rule-name: "";
     in-out property <string> rule-kind: "Folder + extension";
     in-out property <string> rule-folder: "";
     in-out property <string> rule-extension: ".dds";
@@ -145,7 +262,9 @@ export component MainWindow inherits Window {
     in-out property <int> rule-resize-min-width: 4;
     in-out property <int> rule-resize-min-height: 4;
 
-    property <[string]> gui-modes: ["Quick Optimize", "Medium", "Advanced"];
+    property <[string]> workspaces: ["Quick tasks", "Customize"];
+    property <[string]> quick-tasks: ["Prepare Skyrim assets", "Extract BSAs", "Create BSAs"];
+    property <[string]> quick-games: ["Skyrim LE", "Skyrim SE"];
     property <[string]> options-actions: ["Options", "Config folder", "Documentation", "Discord", "Donate", "About"];
     property <[string]> scope-modes: ["One mod", "Several mods"];
     property <[string]> archive-operations: ["None", "Extract archives", "Create archive"];
@@ -165,10 +284,11 @@ export component MainWindow inherits Window {
     callback show-workflow();
     callback manage-profiles();
     callback profile-changed(string);
-    callback task-changed(string);
+    callback workspace-changed(string);
+    callback quick-task-changed(string);
+    callback quick-target-game-changed(string);
+    callback quick-remove-packed-files-changed(bool);
     callback archive-operation-changed(string);
-    callback gui-mode-changed(string);
-    callback remember-mode-changed(bool);
     callback dark-theme-changed(bool);
     callback dry-run-changed(bool);
     callback remove-packed-files-changed(bool);
@@ -191,29 +311,24 @@ export component MainWindow inherits Window {
     callback show-about();
     callback configuration-changed();
 
-    Rectangle {
-        background: root.window-color;
-        VerticalLayout {
-            padding: 12px;
-            spacing: 8px;
+    VerticalLayout {
+        padding: 12px;
+        spacing: 8px;
 
             HorizontalLayout {
+                height: 34px;
+                vertical-stretch: 0;
                 spacing: 10px;
                 Text { text: "Cathedral Assets Optimizer"; color: root.primary-text-color; font-size: 21px; font-weight: 700; vertical-alignment: center; }
                 Rectangle { horizontal-stretch: 1; background: transparent; }
-                Text { text: "Mode"; color: root.secondary-text-color; vertical-alignment: center; }
+                Text { text: "Workspace"; color: root.secondary-text-color; vertical-alignment: center; }
                 ComboBox {
-                    model: root.gui-modes;
-                    current-value <=> root.gui-mode;
-                    width: 150px;
+                    model: root.workspaces;
+                    current-value <=> root.workspace;
+                    width: 132px;
+                    height: 32px;
                     enabled: !root.busy;
-                    selected(value) => { root.gui-mode-changed(value); }
-                }
-                CheckBox {
-                    text: "Remember";
-                    checked <=> root.remember-gui-mode;
-                    enabled: !root.busy;
-                    toggled => { root.remember-mode-changed(root.remember-gui-mode); }
+                    selected(value) => { root.workspace-changed(value); }
                 }
                 CheckBox {
                     text: "Dark";
@@ -223,28 +338,18 @@ export component MainWindow inherits Window {
                 }
             }
 
-            Rectangle { height: 1px; background: root.border-color; }
+            Rectangle { height: 1px; vertical-stretch: 0; background: root.border-color; }
 
             HorizontalLayout {
+                height: 32px;
+                vertical-stretch: 0;
                 spacing: 8px;
-                Text { text: "Profile"; color: root.primary-text-color; width: 72px; vertical-alignment: center; }
-                ComboBox {
-                    model: root.profiles;
-                    current-value <=> root.profile-name;
-                    horizontal-stretch: 1;
-                    enabled: !root.busy;
-                    selected(value) => { root.profile-changed(value); root.configuration-changed(); }
-                }
-                if root.gui-mode != "Quick Optimize": Button {
-                    text: "Manage…";
-                    enabled: !root.busy;
-                    clicked => { root.manage-profiles(); }
-                }
                 Rectangle { horizontal-stretch: 1; background: transparent; }
                 ComboBox {
                     model: root.options-actions;
                     current-value <=> root.options-action;
                     width: 120px;
+                    height: 32px;
                     enabled: !root.busy;
                     selected(value) => {
                         if value == "Config folder" { root.open-config-dir(); }
@@ -253,91 +358,11 @@ export component MainWindow inherits Window {
                         else if value == "Donate" { root.open-donate(); }
                         else if value == "About" { root.show-about(); }
                         root.options-action = "Options";
-                    }
-                }
-            }
-
-            if root.gui-mode == "Advanced": HorizontalLayout {
-                spacing: 8px;
-                Text { text: "For matching files"; color: root.primary-text-color; width: 120px; vertical-alignment: center; }
-                ComboBox {
-                    model: root.rule-contexts;
-                    current-value <=> root.settings-context;
-                    horizontal-stretch: 1;
-                    enabled: !root.busy;
-                    selected(value) => { root.rule-context-changed(value); }
-                }
-                Button { text: "Manage rules…"; enabled: !root.busy; clicked => { root.active-tab = "rules"; } }
-            }
-            if root.gui-mode == "Medium": Text {
-                text: "Default file settings apply when no advanced rule is selected.";
-                color: root.secondary-text-color;
-                font-size: 12px;
-            }
-
-            HorizontalLayout {
-                spacing: 8px;
-                Text { text: "Input folder"; color: root.primary-text-color; width: 72px; vertical-alignment: center; }
-                LineEdit {
-                    text <=> root.input-folder;
-                    horizontal-stretch: 1;
-                    placeholder-text: "Choose a mod folder or parent folder…";
-                    enabled: !root.busy;
-                    accepted(_) => { root.scope-changed(root.several-mods); root.configuration-changed(); }
-                }
-                Button { text: "Browse…"; enabled: !root.busy; clicked => { root.choose-folder(); } }
-            }
-
-            HorizontalLayout {
-                spacing: 8px;
-                Text { text: "Scope"; color: root.primary-text-color; width: 72px; vertical-alignment: center; }
-                ComboBox {
-                    model: root.scope-modes;
-                    current-value <=> root.scope-mode;
-                    width: 170px;
-                    enabled: !root.busy;
-                    selected(value) => { root.scope-mode-changed(value); root.configuration-changed(); }
-                }
-                Text { text: root.included-mods-summary; color: root.secondary-text-color; vertical-alignment: center; horizontal-stretch: 1; wrap: word-wrap; }
-                CheckBox {
-                    text: "Dry run";
-                    checked <=> root.dry-run;
-                    enabled: !root.busy;
-                    toggled => { root.dry-run-changed(root.dry-run); root.configuration-changed(); }
-                }
-                Button { text: "Preview"; enabled: !root.busy; clicked => { root.preview-job(); } }
-                Button {
-                    text: root.busy ? "Workflow…" : "Run";
-                    clicked => {
-                        if root.busy { root.show-workflow(); }
-                        else { root.run-job(); }
-                    }
-                }
-            }
-
-            if root.several-mods: Rectangle {
-                height: 92px;
-                border-radius: 8px;
-                border-width: 1px;
-                border-color: root.border-color;
-                background: root.panel-color;
-                ScrollView {
-                    horizontal-stretch: 1;
-                    height: parent.height;
-                    VerticalLayout {
-                        padding: 8px;
-                        spacing: 2px;
-                        for folder in root.mod-folder-options: CheckBox {
-                            text: folder.name;
-                            checked: folder.selected;
-                            enabled: !root.busy;
-                            toggled => { root.mod-folder-toggled(folder.path); root.configuration-changed(); }
                         }
-                    }
                 }
             }
 
-            if root.gui-mode == "Quick Optimize": Rectangle {
+            if root.workspace == "Quick tasks": Rectangle {
                 vertical-stretch: 1;
                 border-radius: 8px;
                 border-width: 1px;
@@ -345,28 +370,250 @@ export component MainWindow inherits Window {
                 background: root.panel-color;
                 VerticalLayout {
                     padding: 12px;
-                    spacing: 4px;
-                    Text { text: "Quick Optimize"; color: root.primary-text-color; font-size: 16px; font-weight: 700; }
-                    Text { text: "Uses the selected profile defaults. Quick Optimize prefers SLE and SSE profiles when available. Choose Medium or Advanced to customize operations and file rules."; color: root.secondary-text-color; wrap: word-wrap; }
+                    spacing: 8px;
+                    alignment: start;
+                    RunContextControls {
+                        input-folder <=> root.input-folder;
+                        scope-mode <=> root.scope-mode;
+                        several-mods <=> root.several-mods;
+                        mod-folder-options <=> root.mod-folder-options;
+                        included-mods-summary <=> root.included-mods-summary;
+                        dry-run <=> root.dry-run;
+                        busy <=> root.busy;
+                        primary-text-color: root.primary-text-color;
+                        secondary-text-color: root.secondary-text-color;
+                        panel-color: root.panel-color;
+                        cao-border-color: root.border-color;
+                        choose-folder => { root.choose-folder(); }
+                        preview-job => { root.preview-job(); }
+                        run-job => { root.run-job(); }
+                        show-workflow => { root.show-workflow(); }
+                        scope-mode-changed(value) => { root.scope-mode-changed(value); }
+                        scope-changed(value) => { root.scope-changed(value); }
+                        mod-folder-toggled(path) => { root.mod-folder-toggled(path); }
+                        dry-run-changed(value) => { root.dry-run-changed(value); }
+                        configuration-changed => { root.configuration-changed(); }
+                    }
+                    Text { text: "Quick tasks"; color: root.primary-text-color; font-size: 17px; font-weight: 700; }
+                    HorizontalLayout {
+                        height: 32px;
+                        vertical-stretch: 0;
+                        spacing: 8px;
+                        Text { text: "Task"; color: root.primary-text-color; width: 72px; vertical-alignment: center; }
+                        ComboBox {
+                            model: root.quick-tasks;
+                            current-value <=> root.quick-task;
+                            horizontal-stretch: 1;
+                            height: 32px;
+                            enabled: !root.busy;
+                            selected(value) => { root.quick-task-changed(value); root.configuration-changed(); }
+                        }
+                    }
+                    HorizontalLayout {
+                        height: 32px;
+                        vertical-stretch: 0;
+                        spacing: 8px;
+                        Text { text: "Target game"; color: root.primary-text-color; width: 72px; vertical-alignment: center; }
+                        ComboBox {
+                            model: root.quick-games;
+                            current-value <=> root.quick-target-game;
+                            width: 220px;
+                            height: 32px;
+                            enabled: !root.busy;
+                            selected(value) => { root.quick-target-game-changed(value); root.configuration-changed(); }
+                        }
+                        Rectangle { horizontal-stretch: 1; background: transparent; }
+                    }
+                    if root.quick-task == "Prepare Skyrim assets": Text {
+                        text: "Use CAO's recommended settings to prepare one or several Skyrim LE/SSE mods. This task does not create or extract BSAs.";
+                        color: root.secondary-text-color;
+                        wrap: word-wrap;
+                    }
+                    if root.quick-task == "Extract BSAs": Text {
+                        text: "Extract BSAs from the selected mod or mods. Existing loose files are not overwritten; no other asset optimization will run.";
+                        color: root.secondary-text-color;
+                        wrap: word-wrap;
+                    }
+                    if root.quick-task == "Create BSAs": VerticalLayout {
+                        spacing: 6px;
+                        alignment: start;
+                        Text {
+                            text: "Pack eligible loose files into BSAs. Source files are preserved by default; CAO may create dummy plugins so the game can load the archives.";
+                            color: root.secondary-text-color;
+                            wrap: word-wrap;
+                        }
+                        CheckBox {
+                            text: "Remove loose source files after packing (cannot be undone)";
+                            checked <=> root.quick-remove-packed-files;
+                            enabled: !root.busy;
+                            toggled => { root.quick-remove-packed-files-changed(root.quick-remove-packed-files); root.configuration-changed(); }
+                        }
+                    }
                 }
             }
 
-            if root.gui-mode != "Quick Optimize": HorizontalLayout {
-                spacing: 4px;
-                NavigationTab { label: "BSA"; selected: root.active-tab == "bsa"; clicked => { root.active-tab = "bsa"; } }
-                NavigationTab { label: "Packing"; selected: root.active-tab == "packing"; clicked => { root.active-tab = "packing"; } }
-                if root.gui-mode == "Advanced": NavigationTab { label: "Meshes"; selected: root.active-tab == "meshes"; clicked => { root.active-tab = "meshes"; } }
-                NavigationTab { label: "Textures"; selected: root.active-tab == "textures"; clicked => { root.active-tab = "textures"; } }
-                if root.gui-mode == "Advanced": NavigationTab { label: "Animations"; selected: root.active-tab == "animations"; clicked => { root.active-tab = "animations"; } }
-                if root.gui-mode == "Advanced": NavigationTab { label: "Rules"; selected: root.active-tab == "rules"; clicked => { root.active-tab = "rules"; } }
-            }
-
-            if root.gui-mode != "Quick Optimize": Rectangle {
+            if root.workspace == "Customize": VerticalLayout {
                 vertical-stretch: 1;
-                border-radius: 8px;
-                border-width: 1px;
-                border-color: root.border-color;
-                background: root.panel-color;
+                spacing: 8px;
+
+                HorizontalLayout {
+                    height: 32px;
+                    vertical-stretch: 0;
+                    spacing: 8px;
+                    Text { text: "Profile"; color: root.primary-text-color; width: 72px; vertical-alignment: center; }
+                    ComboBox {
+                        model: root.profiles;
+                        current-value <=> root.profile-name;
+                        horizontal-stretch: 1;
+                        height: 32px;
+                        enabled: !root.busy;
+                        selected(value) => { root.profile-changed(value); root.configuration-changed(); }
+                    }
+                    Button { text: "Manage…"; enabled: !root.busy; clicked => { root.manage-profiles(); } }
+                }
+
+                RunContextControls {
+                    input-folder <=> root.input-folder;
+                    scope-mode <=> root.scope-mode;
+                    several-mods <=> root.several-mods;
+                    mod-folder-options <=> root.mod-folder-options;
+                    included-mods-summary <=> root.included-mods-summary;
+                    dry-run <=> root.dry-run;
+                    busy <=> root.busy;
+                    primary-text-color: root.primary-text-color;
+                    secondary-text-color: root.secondary-text-color;
+                    panel-color: root.panel-color;
+                    border-color: root.border-color;
+                    choose-folder => { root.choose-folder(); }
+                    preview-job => { root.preview-job(); }
+                    run-job => { root.run-job(); }
+                    show-workflow => { root.show-workflow(); }
+                    scope-mode-changed(value) => { root.scope-mode-changed(value); }
+                    scope-changed(value) => { root.scope-changed(value); }
+                    mod-folder-toggled(path) => { root.mod-folder-toggled(path); }
+                    dry-run-changed(value) => { root.dry-run-changed(value); }
+                    configuration-changed => { root.configuration-changed(); }
+                }
+
+                HorizontalLayout {
+                    height: 32px;
+                    vertical-stretch: 0;
+                    spacing: 4px;
+                    NavigationTab { label: "Overview"; selected: root.active-tab == "overview"; clicked => { root.active-tab = "overview"; } }
+                    NavigationTab { label: "BSA"; selected: root.active-tab == "bsa"; clicked => { root.active-tab = "bsa"; } }
+                    NavigationTab { label: "Packing"; selected: root.active-tab == "packing"; clicked => { root.active-tab = "packing"; } }
+                    NavigationTab { label: "Meshes"; selected: root.active-tab == "meshes"; clicked => { root.active-tab = "meshes"; } }
+                    NavigationTab { label: "Textures"; selected: root.active-tab == "textures"; clicked => { root.active-tab = "textures"; } }
+                    NavigationTab { label: "Animations"; selected: root.active-tab == "animations"; clicked => { root.active-tab = "animations"; } }
+                }
+
+                HorizontalLayout {
+                    vertical-stretch: 1;
+                    spacing: 8px;
+
+                Rectangle {
+                    width: 300px;
+                    vertical-stretch: 1;
+                    border-radius: 8px;
+                    border-width: 1px;
+                    border-color: root.border-color;
+                    background: root.panel-color;
+                    ScrollView {
+                        x: 0px;
+                        y: 0px;
+                        width: parent.width;
+                        height: parent.height;
+                        VerticalLayout {
+                            padding: 8px;
+                            spacing: 6px;
+                            alignment: start;
+                            Text { text: "File rules"; color: root.primary-text-color; font-size: 16px; font-weight: 700; }
+                            Text {
+                                text: "Rules run top to bottom. The first matching rule wins; unmatched files use the default settings.";
+                                color: root.secondary-text-color;
+                                wrap: word-wrap;
+                            }
+                            Text { text: root.rule-impact-summary; color: root.accent-color; wrap: word-wrap; }
+                            Rectangle {
+                                border-radius: 6px;
+                                border-width: 1px;
+                                border-color: root.border-color;
+                                background: root.window-color;
+                                VerticalLayout {
+                                    padding: 6px;
+                                    spacing: 3px;
+                                    alignment: start;
+                                    Button {
+                                        text: root.default-rule-count == "" ? "Everything else (default)" : "Everything else (default) · " + root.default-rule-count;
+                                        primary: root.selected-rule == "";
+                                        enabled: !root.busy;
+                                        clicked => { root.rule-selected("Everything else (default)"); }
+                                    }
+                                    for rule in root.profile-rules: Button {
+                                        text: rule.count == "" ? rule.label : rule.label + " · " + rule.count;
+                                        primary: rule.key == root.selected-rule;
+                                        enabled: !root.busy;
+                                        clicked => { root.rule-selected(rule.key); }
+                                    }
+                                }
+                            }
+                            LineEdit {
+                                text <=> root.rule-name;
+                                placeholder-text: "Optional rule name";
+                                enabled: !root.busy;
+                            }
+                            Text { text: "Copy settings from"; color: root.secondary-text-color; }
+                            ComboBox {
+                                model: root.rule-contexts;
+                                current-value <=> root.rule-copy-source;
+                                height: 32px;
+                                enabled: !root.busy;
+                            }
+                            ComboBox {
+                                model: root.rule-kinds;
+                                current-value <=> root.rule-kind;
+                                height: 32px;
+                                enabled: !root.busy;
+                            }
+                            if root.rule-kind == "Folder + extension": VerticalLayout {
+                                spacing: 4px;
+                                alignment: start;
+                                LineEdit { text <=> root.rule-folder; placeholder-text: "Folder (e.g. textures/landscape)"; enabled: !root.busy; }
+                                LineEdit { text <=> root.rule-extension; placeholder-text: "Extension (e.g. .dds)"; enabled: !root.busy; }
+                            }
+                            if root.rule-kind != "Folder + extension": LineEdit {
+                                text <=> root.rule-pattern;
+                                placeholder-text: "Glob or regular expression";
+                                enabled: !root.busy;
+                            }
+                            HorizontalLayout {
+                                spacing: 4px;
+                                Button { text: "Add"; enabled: !root.busy; clicked => { root.add-rule(); } }
+                                Button { text: "Update"; enabled: !root.busy && root.selected-rule != ""; clicked => { root.edit-rule(); } }
+                            }
+                            HorizontalLayout {
+                                spacing: 4px;
+                                Button { text: "Move up"; enabled: !root.busy && root.selected-rule != ""; clicked => { root.move-rule-up(); } }
+                                Button { text: "Move down"; enabled: !root.busy && root.selected-rule != ""; clicked => { root.move-rule-down(); } }
+                                Button { text: "Remove"; enabled: !root.busy && root.selected-rule != ""; clicked => { root.delete-rule(); } }
+                            }
+                            HorizontalLayout {
+                                spacing: 4px;
+                                LineEdit { text <=> root.sample-path; placeholder-text: "textures/interface/menu.dds"; horizontal-stretch: 1; enabled: !root.busy; accepted(_) => { root.sample-path-changed(root.sample-path); } }
+                                Button { text: "Test"; enabled: !root.busy; clicked => { root.sample-path-changed(root.sample-path); } }
+                            }
+                            Text { text: root.sample-result; color: root.secondary-text-color; wrap: word-wrap; }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    horizontal-stretch: 1;
+                    vertical-stretch: 1;
+                    border-radius: 8px;
+                    border-width: 1px;
+                    border-color: root.border-color;
+                    background: root.panel-color;
                     ScrollView {
                         horizontal-stretch: 1;
                         height: parent.height;
@@ -381,8 +628,14 @@ export component MainWindow inherits Window {
                             HorizontalLayout {
                                 spacing: 10px;
                 CheckBox { text: "Process archives"; checked: root.archive-operation != "None"; enabled: !root.busy; toggled => { root.archive-operation = root.archive-operation == "None" ? "Extract archives" : "None"; root.configuration-changed(); } }
-                                ComboBox { model: root.archive-operations; current-value <=> root.archive-operation; width: 200px; enabled: !root.busy; selected(value) => { root.archive-operation-changed(value); root.configuration-changed(); } }
+                ComboBox { model: root.archive-operations; current-value <=> root.archive-operation; width: 200px; height: 32px; enabled: !root.busy; selected(value) => { root.archive-operation-changed(value); root.configuration-changed(); } }
                                 CheckBox { text: "Compress archives"; checked <=> root.compress-archives; enabled: !root.busy; toggled => { root.configuration-changed(); } }
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Text { text: "Maximum archive size (MB)"; color: root.primary-text-color; vertical-alignment: center; }
+                                SpinBox { value <=> root.bsa-max-size-mb; minimum: 0; maximum: 1000000; height: 32px; enabled: !root.busy; edited => { root.configuration-changed(); } }
+                                Text { text: root.bsa-max-size-mb == 0 ? "Game default" : "0 = game default"; color: root.secondary-text-color; vertical-alignment: center; }
                             }
                             HorizontalLayout {
                                 spacing: 12px;
@@ -410,7 +663,15 @@ export component MainWindow inherits Window {
                             Text { text: "Packing only runs when Create BSAs is selected in the BSA tab. First matching file rule wins."; color: root.secondary-text-color; wrap: word-wrap; }
                         }
 
-                        if root.active-tab == "meshes" && root.gui-mode == "Advanced": VerticalLayout {
+                            if root.active-tab == "overview": VerticalLayout {
+                                spacing: 8px;
+                                Text { text: "Customize profile settings"; color: root.primary-text-color; font-size: 17px; font-weight: 700; }
+                                Text { text: "Profile: " + root.profile-name + " · Target: " + root.target-game; color: root.secondary-text-color; wrap: word-wrap; }
+                                Text { text: root.selected-rule == "" ? "The operation tabs edit default file settings." : "The operation tabs edit settings for the selected file rule."; color: root.secondary-text-color; wrap: word-wrap; }
+                                Text { text: "File rules are evaluated from top to bottom. The first matching rule applies; rules do not merge. Unmatched files use the default settings."; color: root.secondary-text-color; wrap: word-wrap; }
+                            }
+
+                            if root.active-tab == "meshes": VerticalLayout {
                             spacing: 8px;
                             Text { text: "Meshes"; color: root.primary-text-color; font-size: 17px; font-weight: 700; }
                             if root.settings-context == "Everything else (default)": CheckBox { text: "Process meshes"; checked <=> root.include-meshes; enabled: !root.busy; toggled => { root.configuration-changed(); } }
@@ -461,79 +722,31 @@ export component MainWindow inherits Window {
                             }
                         }
 
-                        if root.active-tab == "animations" && root.gui-mode == "Advanced": VerticalLayout {
+                        if root.active-tab == "animations": VerticalLayout {
                             spacing: 8px;
                             Text { text: "Animations"; color: root.primary-text-color; font-size: 17px; font-weight: 700; }
                             if root.settings-context == "Everything else (default)": CheckBox { text: "Convert animations (Skyrim LE to SE)"; checked <=> root.include-animations; enabled: !root.busy && (root.target-game == "Skyrim LE" || root.target-game == "Skyrim SE"); toggled => { root.configuration-changed(); } }
                             if root.settings-context != "Everything else (default)": CheckBox { text: "Convert animations (Skyrim LE to SE)"; checked <=> root.rule-convert-animations; enabled: !root.busy && (root.target-game == "Skyrim LE" || root.target-game == "Skyrim SE"); toggled => { root.save-rule-options(); root.configuration-changed(); } }
                         }
 
-                        if root.active-tab == "rules" && root.gui-mode == "Advanced": VerticalLayout {
-                            spacing: 8px;
-                            Text { text: "File rules"; color: root.primary-text-color; font-size: 17px; font-weight: 700; }
-                            Text { text: "Rules run top to bottom; the first matching rule wins. Unmatched files use defaults."; color: root.secondary-text-color; wrap: word-wrap; }
-                            Text { text: root.rule-impact-summary; color: root.accent-color; wrap: word-wrap; }
-                            HorizontalLayout {
-                                spacing: 6px;
-                                ComboBox { model: root.rule-kinds; current-value <=> root.rule-kind; width: 170px; enabled: !root.busy; }
-                                if root.rule-kind == "Folder + extension": LineEdit { text <=> root.rule-folder; placeholder-text: "Folder (e.g. textures/landscape)"; horizontal-stretch: 1; enabled: !root.busy; }
-                                if root.rule-kind == "Folder + extension": LineEdit { text <=> root.rule-extension; placeholder-text: "Extension (.dds)"; width: 120px; enabled: !root.busy; }
-                                if root.rule-kind != "Folder + extension": LineEdit { text <=> root.rule-pattern; placeholder-text: "Glob or regular expression"; horizontal-stretch: 1; enabled: !root.busy; }
-                            }
-                            HorizontalLayout {
-                                spacing: 6px;
-                                Button { text: "Add"; enabled: !root.busy; clicked => { root.add-rule(); } }
-                                Button { text: "Update"; enabled: !root.busy && root.selected-rule != ""; clicked => { root.edit-rule(); } }
-                            }
-                            Rectangle {
-                                height: 112px;
-                                border-radius: 6px;
-                                border-width: 1px;
-                                border-color: root.border-color;
-                                background: root.window-color;
-                                ScrollView {
-                                    horizontal-stretch: 1;
-                                    height: parent.height;
-                                    VerticalLayout {
-                                        padding: 6px;
-                                        spacing: 3px;
-                                        for rule in root.profile-rules: Button {
-                                            text: rule;
-                                            primary: rule == root.selected-rule;
-                                            enabled: !root.busy;
-                                            clicked => { root.rule-selected(rule); }
-                                        }
-                                    }
-                                }
-                            }
-                            HorizontalLayout {
-                                spacing: 6px;
-                                Text { text: root.selected-rule == "" ? "Default file settings" : "Selected: " + root.selected-rule; color: root.primary-text-color; vertical-alignment: center; horizontal-stretch: 1; }
-                                Button { text: "Move up"; enabled: !root.busy && root.selected-rule != ""; clicked => { root.move-rule-up(); } }
-                                Button { text: "Move down"; enabled: !root.busy && root.selected-rule != ""; clicked => { root.move-rule-down(); } }
-                                Button { text: "Remove"; enabled: !root.busy && root.selected-rule != ""; clicked => { root.delete-rule(); } }
-                            }
-                            HorizontalLayout {
-                                spacing: 6px;
-                                LineEdit { text <=> root.sample-path; placeholder-text: "textures/interface/menu.dds"; horizontal-stretch: 1; enabled: !root.busy; accepted(_) => { root.sample-path-changed(root.sample-path); } }
-                                Button { text: "Test path"; enabled: !root.busy; clicked => { root.sample-path-changed(root.sample-path); } }
-                            }
-                            Text { text: root.sample-result; color: root.secondary-text-color; wrap: word-wrap; }
-                        }
-                    }
+            }
+        }
                 }
+            }
             }
 
             HorizontalLayout {
+                height: 24px;
+                vertical-stretch: 0;
                 spacing: 8px;
                 Text { text: root.status-message; color: root.secondary-text-color; vertical-alignment: center; horizontal-stretch: 1; }
             }
         }
     }
-}
 
 export component ProfileManagerWindow inherits Window {
     title: "Cathedral Assets Optimizer — Profiles";
+    background: root.window-color;
     preferred-width: 620px;
     preferred-height: 270px;
     min-width: 520px;
@@ -558,33 +771,39 @@ export component ProfileManagerWindow inherits Window {
     callback export-profile();
     callback close-window();
 
-    Rectangle {
-        background: root.window-color;
-        VerticalLayout {
+    VerticalLayout {
             padding: 14px;
             spacing: 10px;
+            alignment: start;
 
             HorizontalLayout {
+                height: 28px;
+                vertical-stretch: 0;
                 spacing: 8px;
                 Text { text: "Profile manager"; color: root.primary-text-color; font-size: 19px; font-weight: 700; }
                 Rectangle { horizontal-stretch: 1; background: transparent; }
                 Text { text: "Current: " + root.current-profile; color: root.secondary-text-color; vertical-alignment: center; }
             }
             HorizontalLayout {
+                height: 32px;
+                vertical-stretch: 0;
                 spacing: 8px;
                 Text { text: "Corresponding game"; color: root.primary-text-color; width: 140px; vertical-alignment: center; }
                 ComboBox {
                     model: root.games;
                     current-value <=> root.target-game;
                     horizontal-stretch: 1;
+                    height: 32px;
                     enabled: !root.busy;
                     selected(value) => { root.target-changed(value); }
                 }
             }
             HorizontalLayout {
+                height: 32px;
+                vertical-stretch: 0;
                 spacing: 8px;
                 Text { text: "Profile name"; color: root.primary-text-color; width: 140px; vertical-alignment: center; }
-                LineEdit { text <=> root.profile-save-name; placeholder-text: "Name for the saved profile"; horizontal-stretch: 1; enabled: !root.busy; }
+                LineEdit { text <=> root.profile-save-name; placeholder-text: "Name for the saved profile"; horizontal-stretch: 1; height: 32px; enabled: !root.busy; }
             }
             Text {
                 text: "Save / New updates the selected profile or creates a copy. Import and export use CAO profile JSON files.";
@@ -592,6 +811,8 @@ export component ProfileManagerWindow inherits Window {
                 wrap: word-wrap;
             }
             HorizontalLayout {
+                height: 36px;
+                vertical-stretch: 0;
                 spacing: 8px;
                 Rectangle { horizontal-stretch: 1; background: transparent; }
                 Button { text: "Save / New"; enabled: !root.busy; clicked => { root.save-profile(); } }
@@ -601,11 +822,11 @@ export component ProfileManagerWindow inherits Window {
                 Button { text: "Close"; clicked => { root.close-window(); } }
             }
         }
-    }
 }
 
 export component WorkflowWindow inherits Window {
     title: "Cathedral Assets Optimizer — Preview and Progress";
+    background: root.window-color;
     preferred-width: 900px;
     preferred-height: 650px;
     min-width: 720px;
@@ -613,10 +834,12 @@ export component WorkflowWindow inherits Window {
 
     in-out property <bool> dark-theme: true;
     in-out property <bool> busy: false;
+    in-out property <bool> in-run: false;
     in-out property <float> progress-fraction: 0.0;
     in-out property <string> preview-summary: "Choose an input folder to preview file handling.";
     in-out property <string> preview-details: "File and processing previews are read-only and are not backups.";
     in-out property <string> processing-summary: "Run a preview to see planned actions.";
+    in-out property <string> run-context-summary: "";
     in-out property <string> selected-rule-summary: "Select an example to see which rule wins.";
     in-out property <[string]> example-paths: [];
     in-out property <string> rule-impact-summary: "Choose an input folder to preview rule impact.";
@@ -631,16 +854,17 @@ export component WorkflowWindow inherits Window {
 
     callback example-selected(string);
     callback close-window();
+    callback cancel-run();
 
-    Rectangle {
-        background: root.window-color;
-        VerticalLayout {
+    VerticalLayout {
             padding: 12px;
             spacing: 8px;
 
             HorizontalLayout {
+                height: 32px;
+                vertical-stretch: 0;
                 spacing: 8px;
-                Text { text: root.busy ? "CAO is processing" : "Preview and results"; color: root.primary-text-color; font-size: 19px; font-weight: 700; }
+                Text { text: root.in-run ? "CAO is processing" : root.busy ? "Building preview" : "Preview and results"; color: root.primary-text-color; font-size: 19px; font-weight: 700; }
                 Rectangle { horizontal-stretch: 1; background: transparent; }
                 Text { text: root.status-message; color: root.secondary-text-color; vertical-alignment: center; }
             }
@@ -657,6 +881,7 @@ export component WorkflowWindow inherits Window {
                     VerticalLayout {
                         padding: 10px;
                         spacing: 6px;
+                        alignment: start;
                         Text { text: "File preview"; color: root.primary-text-color; font-weight: 700; }
                         Text { text: root.preview-summary; color: root.secondary-text-color; wrap: word-wrap; }
                         Rectangle {
@@ -669,6 +894,7 @@ export component WorkflowWindow inherits Window {
                                 VerticalLayout {
                                     padding: 4px;
                                     spacing: 2px;
+                                    alignment: start;
                                     for path in root.example-paths: Button {
                                         text: path;
                                         clicked => { root.example-selected(path); }
@@ -693,6 +919,12 @@ export component WorkflowWindow inherits Window {
                     VerticalLayout {
                         padding: 10px;
                         spacing: 6px;
+                        alignment: start;
+                        if root.run-context-summary != "": Text {
+                            text: root.run-context-summary;
+                            color: root.secondary-text-color;
+                            wrap: word-wrap;
+                        }
                         Text { text: "Processing plan and results"; color: root.primary-text-color; font-weight: 700; }
                         ScrollView {
                             horizontal-stretch: 1;
@@ -721,8 +953,13 @@ export component WorkflowWindow inherits Window {
             HorizontalLayout {
                 spacing: 8px;
                 Text { text: root.status-message; color: root.secondary-text-color; vertical-alignment: center; horizontal-stretch: 1; }
-                Button { text: "Close"; clicked => { root.close-window(); } }
+                Button {
+                    text: root.in-run ? "Stop run" : "Close";
+                    clicked => {
+                        if root.in-run { root.cancel-run(); }
+                        else { root.close-window(); }
+                    }
+                }
             }
         }
-    }
 }

@@ -4,10 +4,11 @@ Cathedral Assets Optimizer (CAO) is a desktop tool for processing files used by 
 It optimizes supported meshes, textures, and animations, and creates or extracts BSA archives. CAO is
 not a mod installer or a plugin-conversion tool.
 
-Launching without arguments opens the Slint desktop workflow. It lets you choose a task, input mod
-folders, target game, operations, ordered file rules, and reusable profiles; it shows separate file
-and processing previews before asking you to run the job. Processing changes files in place. The
-preview is not a backup.
+Launching without arguments opens the Slint desktop workflow. The **Quick tasks** workspace offers
+recommended Skyrim preparation and BSA extraction/creation; **Customize** exposes reusable profiles,
+operations, and ordered file rules. Input path and one/several-mod scope are shared across profiles.
+The separate profile manager and preview/progress window keep the main workspace focused. Preview is
+read-only and is not a backup; a real run changes files in place.
 
 The existing command-line interface remains available with `--cli`; unused Qt UI resources and the
 old Windows/C++ coverage assets have been removed.
@@ -59,7 +60,8 @@ Cathedral_Assets_Optimizer --cli SSE "/path/to/Mod A" "/path/to/Mod B"
 ```
 
 When mod directories are supplied, CAO processes each as a single mod. Without them, it uses the
-profile's saved input path and optimization mode.
+shared input path and one/several-mod scope from settings. Older settings and profiles are migrated
+on read while legacy profile fields remain synchronized for rollback compatibility.
 
 Load a profile from a JSON file instead of the saved settings:
 

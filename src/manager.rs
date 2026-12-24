@@ -1,6 +1,10 @@
 use std::{
     fs, io,
     path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use regex::{Regex, RegexBuilder};
@@ -10,13 +14,30 @@ use bethutil::bsa::{
     list_archives, plugins_loading_archive, remake_dummy_plugins,
 };
 
-use crate::profile::ArchiveJobOperation;
+use crate::profile::{ArchiveJobOperation, QuickTask};
 use crate::{RuntimePerFileSettings, RuntimeProfile};
+
+const MEBIBYTE: u64 = 1024 * 1024;
+
+fn bsa_settings_for_profile(game: bethutil::Game, profile: &RuntimeProfile) -> BsaSettings {
+    let mut settings = BsaSettings::for_game(game);
+    if profile.bsa_max_size_mb > 0 {
+        settings.max_size = u64::from(profile.bsa_max_size_mb) * MEBIBYTE;
+    }
+    settings
+}
 
 #[derive(Clone)]
 struct CompiledRule {
     settings: RuntimePerFileSettings,
     pattern: Regex,
+}
+
+struct RunPlan<'a> {
+    bsa_settings: &'a BsaSettings,
+    rules: &'a [CompiledRule],
+    quick_task: Option<QuickTask>,
+    cancellation: &'a AtomicBool,
 }
 
 fn wildcard_regex(pattern: &str) -> String {
@@ -57,10 +78,26 @@ fn compile_rules(settings: Vec<RuntimePerFileSettings>) -> Result<Vec<CompiledRu
     settings
         .into_iter()
         .map(|settings| {
-            let pattern = if settings.pattern_type == 0 {
-                wildcard_regex(&settings.pattern)
-            } else {
-                format!("^(?:{})$", settings.pattern)
+            let pattern = match settings.pattern_type {
+                0 => wildcard_regex(&settings.pattern),
+                1 => format!("^(?:{})$", settings.pattern),
+                2 => {
+                    let folder = if settings.simple_folder.is_empty() {
+                        "(?:.*/)?".to_owned()
+                    } else {
+                        format!(
+                            "(?:.*/)?{}/(?:.*?/)?",
+                            regex::escape(&settings.simple_folder)
+                        )
+                    };
+                    let extension = if settings.simple_extension.is_empty() {
+                        "[^/]+$".to_owned()
+                    } else {
+                        format!("[^/]*{}$", regex::escape(&settings.simple_extension))
+                    };
+                    format!("^{folder}{extension}")
+                }
+                other => return Err(format!("unknown file pattern type: {other}")),
             };
             let regex = RegexBuilder::new(&pattern)
                 .case_insensitive(true)
@@ -160,6 +197,7 @@ fn record_rule_impact(rules: &[CompiledRule], path: &Path, impacts: &mut [RuleIm
 pub(super) enum PatternSyntax {
     Glob,
     RegularExpression,
+    FolderAndExtension,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -288,6 +326,7 @@ pub(super) enum RunStage {
     Processing,
     Packing,
     Finished,
+    Cancelled,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -344,6 +383,7 @@ pub(super) struct RunReport {
     pub(super) skipped: usize,
     pub(super) failed: usize,
     pub(super) planned: usize,
+    pub(super) cancelled: bool,
     pub(super) failures: Vec<RunItemOutcome>,
 }
 
@@ -409,15 +449,36 @@ fn record_outcome(
 
 fn rule_explanation(rules: &[CompiledRule], index: usize) -> RuleExplanation {
     let rule = &rules[index].settings;
-    let syntax = if rule.pattern_type == 0 {
-        PatternSyntax::Glob
+    let (syntax, expression) = match rule.pattern_type {
+        0 => (PatternSyntax::Glob, rule.pattern.clone()),
+        1 => (PatternSyntax::RegularExpression, rule.pattern.clone()),
+        2 => {
+            let folder = if rule.simple_folder.is_empty() {
+                "any folder".to_owned()
+            } else {
+                format!("folder {}", rule.simple_folder)
+            };
+            let extension = if rule.simple_extension.is_empty() {
+                "any extension".to_owned()
+            } else {
+                format!("*{}", rule.simple_extension)
+            };
+            (
+                PatternSyntax::FolderAndExtension,
+                format!("{folder}, {extension}"),
+            )
+        }
+        _ => (PatternSyntax::Glob, rule.pattern.clone()),
+    };
+    let expression = if rule.rule_name.is_empty() {
+        expression
     } else {
-        PatternSyntax::RegularExpression
+        format!("{} ({expression})", rule.rule_name)
     };
     RuleExplanation {
         number: (index + 1 != rules.len()).then_some(index + 1),
         syntax,
-        pattern: rule.pattern.clone(),
+        pattern: expression,
     }
 }
 
@@ -643,7 +704,20 @@ fn write_archive_atomic(archive: &Archive, path: &Path) -> Result<(), String> {
     archive
         .write_to_path(&temp_path)
         .map_err(|error| error.to_string())?;
-    Archive::open(&temp_path).map_err(|error| error.to_string())?;
+    if let Err(error) = Archive::open(&temp_path) {
+        let cleanup = match fs::remove_file(&temp_path) {
+            Ok(()) => "the rejected temporary archive was removed".to_owned(),
+            Err(cleanup_error) if cleanup_error.kind() == io::ErrorKind::NotFound => {
+                "the rejected temporary archive was already absent".to_owned()
+            }
+            Err(cleanup_error) => {
+                format!("the rejected temporary archive could not be removed: {cleanup_error}")
+            }
+        };
+        return Err(format!(
+            "archive verification failed: {error}; {cleanup}; the source archive was kept"
+        ));
+    }
     if cfg!(windows) && path.exists() {
         fs::remove_file(path).map_err(|error| error.to_string())?;
     }
@@ -670,6 +744,20 @@ fn process_archive(
         }
     };
     if metadata.len() > bsa_settings.max_size {
+        if profile.dry_run {
+            let mut bad_name = archive_path.file_name().unwrap_or_default().to_os_string();
+            bad_name.push(".caobad");
+            let bad_path = archive_path.with_file_name(bad_name);
+            return RunItemOutcome {
+                path,
+                kind,
+                status: WorkStatus::Planned,
+                message: Some(format!(
+                    "would rename oversized archive to {}; no files were changed",
+                    bad_path.display()
+                )),
+            };
+        }
         return match mark_bad_archive(archive_path) {
             Ok(path) => RunItemOutcome {
                 path: path.display().to_string(),
@@ -945,12 +1033,16 @@ fn pack_directory(
     profile: &RuntimeProfile,
     bsa_settings: &BsaSettings,
     rules: &[CompiledRule],
+    cancellation: &AtomicBool,
     report: &mut RunReport,
     observer: &mut dyn FnMut(RunEvent),
 ) -> Result<(), String> {
     let packer = Packer::new(pack_settings(root, profile, bsa_settings, rules))
         .map_err(|error| error.to_string())?;
     for (archive_index, archive) in packer.enumerate() {
+        if cancellation.load(Ordering::Acquire) {
+            break;
+        }
         let archive = archive.map_err(|error| error.to_string())?;
         let archive_path = find_archive_name(root, bsa_settings, archive.archive_type())
             .ok_or_else(|| "no unique archive name is available".to_owned())?;
@@ -964,10 +1056,33 @@ fn pack_directory(
         archive
             .write_to_path(&archive_path)
             .map_err(|error| error.to_string())?;
-        let written = Archive::open(&archive_path).map_err(|error| {
-            let _ = fs::remove_file(&archive_path);
-            error.to_string()
-        })?;
+        let written = match Archive::open(&archive_path) {
+            Ok(written) => written,
+            Err(error) => {
+                let cleanup = match fs::remove_file(&archive_path) {
+                    Ok(()) => "the rejected archive was removed".to_owned(),
+                    Err(cleanup_error) if cleanup_error.kind() == io::ErrorKind::NotFound => {
+                        "the rejected archive was already absent".to_owned()
+                    }
+                    Err(cleanup_error) => {
+                        format!("the rejected archive could not be removed: {cleanup_error}")
+                    }
+                };
+                record_outcome(
+                    report,
+                    observer,
+                    RunItemOutcome {
+                        path: archive_path.display().to_string(),
+                        kind: WorkItemKind::ArchiveCreation,
+                        status: WorkStatus::Failed,
+                        message: Some(format!(
+                            "archive verification failed: {error}; {cleanup}; original loose files were kept"
+                        )),
+                    },
+                );
+                continue;
+            }
+        };
         if profile.bsa_remove_files {
             let paths = written
                 .files()
@@ -1017,6 +1132,9 @@ fn pack_directory(
             },
         );
     }
+    if cancellation.load(Ordering::Acquire) {
+        return Ok(());
+    }
     if profile.bsa_make_dummy_plugins {
         remake_dummy_plugins(root, bsa_settings);
         let missing_plugin = bsa_settings.dummy_plugin.as_ref().and_then(|_| {
@@ -1059,6 +1177,7 @@ fn pack_directory(
 fn unpack_directory(
     root: &Path,
     bsa_settings: &BsaSettings,
+    cancellation: &AtomicBool,
     report: &mut RunReport,
     observer: &mut dyn FnMut(RunEvent),
 ) -> Result<usize, String> {
@@ -1070,6 +1189,9 @@ fn unpack_directory(
     let mut extracted = 0;
     let total = archives.len();
     for (index, archive_path) in archives.into_iter().enumerate() {
+        if cancellation.load(Ordering::Acquire) {
+            break;
+        }
         observer(RunEvent::Progress {
             mod_path: root.display().to_string(),
             stage: RunStage::Extracting,
@@ -1144,6 +1266,7 @@ fn rule_text(rule: &RuleExplanation) -> String {
     let syntax = match rule.syntax {
         PatternSyntax::Glob => "glob",
         PatternSyntax::RegularExpression => "regular expression",
+        PatternSyntax::FolderAndExtension => "folder and extension",
     };
     match rule.number {
         Some(number) => format!("rule {number} ({syntax}: {})", rule.pattern),
@@ -1481,13 +1604,14 @@ fn record_asset_preview(
 pub(super) fn preview_job(
     inputs: &[PathBuf],
     profile: &RuntimeProfile,
+    _quick_task: Option<QuickTask>,
 ) -> Result<JobPreview, String> {
     if inputs.is_empty() {
         return Err("Choose at least one mod folder before previewing.".to_owned());
     }
     let game = crate::game_from_code(profile.target_game)
         .ok_or_else(|| format!("unknown target game: {}", profile.target_game))?;
-    let bsa_settings = BsaSettings::for_game(game);
+    let bsa_settings = bsa_settings_for_profile(game, profile);
     let rules = compile_rules(profile.per_file_settings.clone())?;
     if rules.is_empty() {
         return Err("CAO run config must include a base per-file rule".to_owned());
@@ -1778,17 +1902,24 @@ pub(super) fn preview_job(
 fn run_mod(
     root: &Path,
     profile: &mut RuntimeProfile,
-    bsa_settings: &BsaSettings,
-    rules: &[CompiledRule],
+    plan: &RunPlan<'_>,
     report: &mut RunReport,
     observer: &mut dyn FnMut(RunEvent),
 ) -> Result<(), String> {
+    if plan.cancellation.load(Ordering::Acquire) {
+        return Ok(());
+    }
     let mod_path = root.display().to_string();
     observer(RunEvent::StageChanged {
         mod_path: mod_path.clone(),
         stage: RunStage::Preparing,
     });
-    add_plugin_info(root, profile, bsa_settings)?;
+    if !matches!(
+        plan.quick_task,
+        Some(QuickTask::ExtractBsa | QuickTask::CreateBsa)
+    ) {
+        add_plugin_info(root, profile, plan.bsa_settings)?;
+    }
     let archive_operation = match profile.bsa_operation {
         0 => ArchiveJobOperation::None,
         1 => ArchiveJobOperation::Create,
@@ -1801,7 +1932,10 @@ fn run_mod(
             stage: RunStage::Extracting,
         });
         if profile.dry_run {
-            for archive_path in list_archives(root, bsa_settings) {
+            for archive_path in list_archives(root, plan.bsa_settings) {
+                if plan.cancellation.load(Ordering::Acquire) {
+                    break;
+                }
                 record_outcome(
                     report,
                     observer,
@@ -1817,36 +1951,50 @@ fn run_mod(
                 );
             }
         } else {
-            match unpack_directory(root, bsa_settings, report, observer) {
+            match unpack_directory(root, plan.bsa_settings, plan.cancellation, report, observer) {
                 Ok(count) => log(0, &format!("Extracted {count} archives")),
                 Err(error) => log(1, &format!("Failed to extract archives: {error}")),
             }
         }
+        if plan.quick_task == Some(QuickTask::ExtractBsa) {
+            return Ok(());
+        }
+    }
+    if plan.cancellation.load(Ordering::Acquire) {
+        return Ok(());
     }
 
-    let mut files = Vec::new();
-    collect_files(root, &mut files)
-        .map_err(|error| format!("failed to scan mod files: {error}"))?;
-    observer(RunEvent::StageChanged {
-        mod_path: mod_path.clone(),
-        stage: RunStage::Processing,
-    });
-    let total = files.len();
-    for (index, path) in files.into_iter().enumerate() {
-        observer(RunEvent::Progress {
+    if plan.quick_task != Some(QuickTask::CreateBsa) {
+        let mut files = Vec::new();
+        collect_files(root, &mut files)
+            .map_err(|error| format!("failed to scan mod files: {error}"))?;
+        observer(RunEvent::StageChanged {
             mod_path: mod_path.clone(),
             stage: RunStage::Processing,
-            current: index + 1,
-            total: Some(total),
-            path: Some(path.display().to_string()),
         });
-        if is_archive(&path, bsa_settings) {
-            let outcome = process_archive(&path, profile, bsa_settings, rules);
+        let total = files.len();
+        for (index, path) in files.into_iter().enumerate() {
+            if plan.cancellation.load(Ordering::Acquire) {
+                break;
+            }
+            observer(RunEvent::Progress {
+                mod_path: mod_path.clone(),
+                stage: RunStage::Processing,
+                current: index + 1,
+                total: Some(total),
+                path: Some(path.display().to_string()),
+            });
+            if is_archive(&path, plan.bsa_settings) {
+                let outcome = process_archive(&path, profile, plan.bsa_settings, plan.rules);
+                record_outcome(report, observer, outcome);
+                continue;
+            }
+            let outcome = process_loose_file(root, &path, plan.rules, profile.dry_run);
             record_outcome(report, observer, outcome);
-            continue;
         }
-        let outcome = process_loose_file(root, &path, rules, profile.dry_run);
-        record_outcome(report, observer, outcome);
+    }
+    if plan.cancellation.load(Ordering::Acquire) {
+        return Ok(());
     }
     if archive_operation == ArchiveJobOperation::Create {
         observer(RunEvent::StageChanged {
@@ -1854,9 +2002,13 @@ fn run_mod(
             stage: RunStage::Packing,
         });
         if profile.dry_run {
-            let pack_preview =
-                bethutil::bsa::preview(&pack_settings(root, profile, bsa_settings, rules))
-                    .map_err(|error| format!("failed to preview archive creation: {error}"))?;
+            let pack_preview = bethutil::bsa::preview(&pack_settings(
+                root,
+                profile,
+                plan.bsa_settings,
+                plan.rules,
+            ))
+            .map_err(|error| format!("failed to preview archive creation: {error}"))?;
             let standard_count = pack_preview.standard_files.len();
             let texture_count = pack_preview.texture_files.len();
             for (file_count, kind) in [
@@ -1866,7 +2018,7 @@ fn run_mod(
                 if file_count == 0 {
                     continue;
                 }
-                let path = find_archive_name(root, bsa_settings, kind)
+                let path = find_archive_name(root, plan.bsa_settings, kind)
                     .ok_or_else(|| "no unique archive name is available".to_owned())?;
                 record_outcome(
                     report,
@@ -1879,9 +2031,15 @@ fn run_mod(
                     },
                 );
             }
-        } else if let Err(error) =
-            pack_directory(root, profile, bsa_settings, rules, report, observer)
-        {
+        } else if let Err(error) = pack_directory(
+            root,
+            profile,
+            plan.bsa_settings,
+            plan.rules,
+            plan.cancellation,
+            report,
+            observer,
+        ) {
             record_outcome(
                 report,
                 observer,
@@ -1904,23 +2062,23 @@ pub(super) fn run(input_path: PathBuf, mut profile: RuntimeProfile) -> Result<()
     log(0, "Beginning optimization");
     let mut report = RunReport::default();
     let mut observer = |_| {};
+    let cancellation = AtomicBool::new(false);
     let result = (|| {
         let game = crate::game_from_code(profile.target_game)
             .ok_or_else(|| format!("unknown target game: {}", profile.target_game))?;
-        let bsa_settings = BsaSettings::for_game(game);
+        let bsa_settings = bsa_settings_for_profile(game, &profile);
         let rules = compile_rules(profile.per_file_settings.clone())?;
         if rules.is_empty() {
             return Err("CAO run config must include a base per-file rule".to_owned());
         }
+        let plan = RunPlan {
+            bsa_settings: &bsa_settings,
+            rules: &rules,
+            quick_task: None,
+            cancellation: &cancellation,
+        };
         match profile.optimization_mode {
-            0 => run_mod(
-                &input_path,
-                &mut profile,
-                &bsa_settings,
-                &rules,
-                &mut report,
-                &mut observer,
-            ),
+            0 => run_mod(&input_path, &mut profile, &plan, &mut report, &mut observer),
             1 => {
                 let manager = detect_manager(&input_path)
                     .map_err(|error| format!("failed to detect mod manager: {error}"))?;
@@ -1943,14 +2101,7 @@ pub(super) fn run(input_path: PathBuf, mut profile: RuntimeProfile) -> Result<()
                     {
                         continue;
                     }
-                    run_mod(
-                        &path,
-                        &mut profile,
-                        &bsa_settings,
-                        &rules,
-                        &mut report,
-                        &mut observer,
-                    )?;
+                    run_mod(&path, &mut profile, &plan, &mut report, &mut observer)?;
                 }
                 Ok(())
             }
@@ -1967,9 +2118,27 @@ pub(super) fn run(input_path: PathBuf, mut profile: RuntimeProfile) -> Result<()
     result
 }
 
+#[cfg(test)]
 pub(super) fn run_job(
     inputs: &[PathBuf],
+    profile: RuntimeProfile,
+    quick_task: Option<QuickTask>,
+    observer: impl FnMut(RunEvent),
+) -> Result<RunReport, String> {
+    run_job_cancellable(
+        inputs,
+        profile,
+        quick_task,
+        Arc::new(AtomicBool::new(false)),
+        observer,
+    )
+}
+
+pub(super) fn run_job_cancellable(
+    inputs: &[PathBuf],
     mut profile: RuntimeProfile,
+    quick_task: Option<QuickTask>,
+    cancellation: Arc<AtomicBool>,
     mut observer: impl FnMut(RunEvent),
 ) -> Result<RunReport, String> {
     if inputs.is_empty() {
@@ -1977,7 +2146,7 @@ pub(super) fn run_job(
     }
     let game = crate::game_from_code(profile.target_game)
         .ok_or_else(|| format!("unknown target game: {}", profile.target_game))?;
-    let bsa_settings = BsaSettings::for_game(game);
+    let bsa_settings = bsa_settings_for_profile(game, &profile);
     let rules = compile_rules(profile.per_file_settings.clone())?;
     if rules.is_empty() {
         return Err("CAO run config must include a base per-file rule".to_owned());
@@ -1986,16 +2155,19 @@ pub(super) fn run_job(
     let started = std::time::Instant::now();
     let mut report = RunReport::default();
     profile.optimization_mode = 0;
+    let plan = RunPlan {
+        bsa_settings: &bsa_settings,
+        rules: &rules,
+        quick_task,
+        cancellation: &cancellation,
+    };
     for input in inputs {
+        if cancellation.load(Ordering::Acquire) {
+            report.cancelled = true;
+            break;
+        }
         log(0, &format!("Processing mod: {}", input.display()));
-        if let Err(error) = run_mod(
-            input,
-            &mut profile,
-            &bsa_settings,
-            &rules,
-            &mut report,
-            &mut observer,
-        ) {
+        if let Err(error) = run_mod(input, &mut profile, &plan, &mut report, &mut observer) {
             record_outcome(
                 &mut report,
                 &mut observer,
@@ -2007,10 +2179,19 @@ pub(super) fn run_job(
                 },
             );
         }
+        if cancellation.load(Ordering::Acquire) {
+            report.cancelled = true;
+            break;
+        }
     }
+    report.cancelled |= cancellation.load(Ordering::Acquire);
     observer(RunEvent::StageChanged {
         mod_path: String::new(),
-        stage: RunStage::Finished,
+        stage: if report.cancelled {
+            RunStage::Cancelled
+        } else {
+            RunStage::Finished
+        },
     });
     log(
         0,
@@ -2023,7 +2204,27 @@ pub(super) fn run_job(
 mod tests {
     use std::path::Path;
 
-    use super::{RuleImpact, compile_rules, explain_rule_for_path, record_rule_impact};
+    use super::{
+        BsaSettings, RuleImpact, bsa_settings_for_profile, compile_rules, explain_rule_for_path,
+        record_rule_impact,
+    };
+
+    #[test]
+    fn archive_size_override_uses_game_default_for_zero_and_mebibytes_otherwise() {
+        let mut profile = crate::profile::default_runtime_profile().unwrap();
+        let game = bethutil::Game::Sse;
+        let game_default = BsaSettings::for_game(game).max_size;
+        assert_eq!(
+            bsa_settings_for_profile(game, &profile).max_size,
+            game_default
+        );
+
+        profile.bsa_max_size_mb = 1536;
+        assert_eq!(
+            bsa_settings_for_profile(game, &profile).max_size,
+            1536 * 1024 * 1024
+        );
+    }
 
     #[test]
     fn sample_rule_preview_explains_order_and_rejects_parent_paths() {

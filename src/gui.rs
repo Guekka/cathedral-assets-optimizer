@@ -4,7 +4,11 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
     rc::Rc,
-    sync::mpsc::{self, Receiver, Sender},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, Sender},
+    },
     thread,
     time::Duration,
 };
@@ -15,8 +19,9 @@ use tinyfiledialogs::{MessageBoxIcon, YesNo, message_box_ok, message_box_yes_no}
 use crate::{
     logger, manager,
     profile::{
-        self, ArchiveJobOperation, AssetOperation, FilePatternKind, FileRule, Game, GuiMode,
-        GuiPreferences, GuiTheme, JobOperations, RuleMove, TextureResizeOptions,
+        self, ArchiveJobOperation, AssetOperation, FilePatternKind, FileRule, Game, GuiPreferences,
+        GuiTheme, JobOperations, OptimizationMode, QuickTask, RuleMove, RunContext,
+        TextureResizeOptions, Workspace,
     },
 };
 
@@ -75,6 +80,7 @@ impl JobScope {
 #[derive(Clone, Debug)]
 struct JobDraft {
     task: TaskKind,
+    quick_task: Option<QuickTask>,
     profile_name: String,
     scope: JobScope,
     target_game: Game,
@@ -85,7 +91,7 @@ struct JobDraft {
 enum UiEvent {
     PreviewFinished(Result<manager::JobPreview, String>),
     RunPreviewReady {
-        result: Result<manager::JobPreview, String>,
+        result: Box<Result<manager::JobPreview, String>>,
         job: JobDraft,
         input_paths: Vec<PathBuf>,
         runtime_profile: crate::RuntimeProfile,
@@ -94,12 +100,17 @@ enum UiEvent {
     RunFinished(Result<manager::RunReport, String>),
 }
 
-fn task_from_label(label: &str) -> Option<TaskKind> {
+struct UiEventState {
+    current_preview: Rc<RefCell<Option<manager::JobPreview>>>,
+    live_report: Rc<RefCell<manager::RunReport>>,
+    run_cancellation: Rc<RefCell<Option<Arc<AtomicBool>>>>,
+}
+
+fn quick_task_from_label(label: &str) -> Option<QuickTask> {
     match label {
-        "Prepare assets" => Some(TaskKind::PrepareAssets),
-        "Extract archive" => Some(TaskKind::ExtractArchive),
-        "Create archive" => Some(TaskKind::CreateArchive),
-        "Custom" => Some(TaskKind::Custom),
+        "Prepare Skyrim assets" => Some(QuickTask::PrepareSkyrimAssets),
+        "Extract BSAs" => Some(QuickTask::ExtractBsa),
+        "Create BSAs" => Some(QuickTask::CreateBsa),
         _ => None,
     }
 }
@@ -140,21 +151,32 @@ fn game_label(game: Game) -> &'static str {
     }
 }
 
-fn gui_mode_from_label(label: &str) -> Option<GuiMode> {
+fn workspace_from_label(label: &str) -> Option<Workspace> {
     match label {
-        "Quick Optimize" => Some(GuiMode::QuickOptimize),
-        "Medium" => Some(GuiMode::Medium),
-        "Advanced" => Some(GuiMode::Advanced),
+        "Quick tasks" => Some(Workspace::QuickTasks),
+        "Customize" => Some(Workspace::Customize),
         _ => None,
     }
 }
 
-fn gui_mode_label(mode: GuiMode) -> &'static str {
-    match mode {
-        GuiMode::QuickOptimize => "Quick Optimize",
-        GuiMode::Medium => "Medium",
-        GuiMode::Advanced => "Advanced",
+fn workspace_label(workspace: Workspace) -> &'static str {
+    match workspace {
+        Workspace::QuickTasks => "Quick tasks",
+        Workspace::Customize => "Customize",
     }
+}
+
+fn quick_task_label(task: QuickTask) -> &'static str {
+    match task {
+        QuickTask::PrepareSkyrimAssets => "Prepare Skyrim assets",
+        QuickTask::ExtractBsa => "Extract BSAs",
+        QuickTask::CreateBsa => "Create BSAs",
+    }
+}
+
+fn job_task_label(job: &JobDraft) -> &'static str {
+    job.quick_task
+        .map_or_else(|| task_label(job.task), quick_task_label)
 }
 
 fn gui_theme_from_toggle(dark: bool) -> GuiTheme {
@@ -294,11 +316,17 @@ fn run_stage_label(stage: manager::RunStage) -> &'static str {
         manager::RunStage::Processing => "Processing files",
         manager::RunStage::Packing => "Creating archives",
         manager::RunStage::Finished => "Finished",
+        manager::RunStage::Cancelled => "Stopped",
     }
 }
 
 fn run_report_details(report: &manager::RunReport) -> String {
-    let mut details = format!("Run results: {}", report.summary());
+    let heading = if report.cancelled {
+        "Run stopped; partial results"
+    } else {
+        "Run results"
+    };
+    let mut details = format!("{heading}: {}", report.summary());
     if !report.failures.is_empty() {
         details.push_str("\n\nFailures:");
         details.push_str(
@@ -379,6 +407,9 @@ fn update_preview_windows(
     preview: &manager::JobPreview,
 ) {
     let impact = rule_impact_summary(preview, selected_rule_index(main_window));
+    if main_window.get_workspace() == "Customize" {
+        set_rule_list_with_impact(main_window, preview);
+    }
     main_window.set_rule_impact_summary(impact.clone().into());
     workflow_window.set_preview_summary(preview.file_summary().into());
     workflow_window.set_preview_details(preview.file_details().into());
@@ -438,36 +469,14 @@ fn set_profile_names(window: &MainWindow, names: Vec<String>) {
     window.set_profiles(profile_names_model(names));
 }
 
-fn gui_profiles_for_mode(mode: GuiMode) -> Result<Vec<String>, String> {
-    let names = profile::profile_names_for_gui()?;
-    if mode != GuiMode::QuickOptimize {
-        return Ok(names);
-    }
-    let quick_profiles = names
-        .iter()
-        .filter(|name| matches!(name.as_str(), "SLE" | "SSE"))
-        .cloned()
-        .collect::<Vec<_>>();
-    Ok(if quick_profiles.is_empty() {
-        names
-    } else {
-        quick_profiles
-    })
-}
-
-fn startup_gui_mode(preferences: &GuiPreferences) -> GuiMode {
-    if preferences.remember_mode {
-        preferences.mode
-    } else {
-        GuiMode::QuickOptimize
-    }
-}
-
 fn gui_preferences_from_window(window: &MainWindow) -> Result<GuiPreferences, String> {
-    let mode_label = window.get_gui_mode().to_string();
-    let mode = gui_mode_from_label(&mode_label)
-        .ok_or_else(|| format!("Unsupported GUI mode: {mode_label}"))?;
-    let selected_pattern = if mode != GuiMode::Advanced {
+    let workspace_label = window.get_workspace().to_string();
+    let workspace = workspace_from_label(&workspace_label)
+        .ok_or_else(|| format!("Unsupported workspace: {workspace_label}"))?;
+    let target_label = window.get_quick_target_game().to_string();
+    let quick_target_game = game_from_label(&target_label)
+        .ok_or_else(|| format!("Unsupported quick-task game: {target_label}"))?;
+    let selected_pattern = if workspace != Workspace::Customize {
         profile::gui_preferences_for_gui()?.selected_pattern
     } else if window.get_selected_rule().is_empty() {
         "*".to_owned()
@@ -475,8 +484,8 @@ fn gui_preferences_from_window(window: &MainWindow) -> Result<GuiPreferences, St
         selected_rule(window)?.1.pattern
     };
     Ok(GuiPreferences {
-        mode,
-        remember_mode: window.get_remember_gui_mode(),
+        workspace,
+        quick_target_game,
         theme: gui_theme_from_toggle(window.get_dark_theme()),
         selected_pattern,
     })
@@ -490,6 +499,22 @@ fn reset_selected_rule_preference(window: &MainWindow) -> Result<(), String> {
     let mut preferences = gui_preferences_from_window(window)?;
     preferences.selected_pattern = "*".to_owned();
     profile::save_gui_preferences_for_gui(preferences)
+}
+
+fn run_context_from_window(window: &MainWindow) -> RunContext {
+    RunContext {
+        input_path: window.get_input_folder().to_string(),
+        optimization_mode: if window.get_several_mods() {
+            OptimizationMode::SeveralMods
+        } else {
+            OptimizationMode::SingleMod
+        },
+        dry_run: window.get_dry_run(),
+    }
+}
+
+fn save_run_context(window: &MainWindow) -> Result<(), String> {
+    profile::save_run_context_for_gui(run_context_from_window(window))
 }
 
 fn restore_rule_context(window: &MainWindow, pattern: &str) -> Result<(), String> {
@@ -508,60 +533,100 @@ fn restore_rule_context(window: &MainWindow, pattern: &str) -> Result<(), String
     }
 }
 
-fn activate_gui_mode(window: &MainWindow, label: &str) -> Result<(), String> {
-    let mode =
-        gui_mode_from_label(label).ok_or_else(|| format!("Unsupported GUI mode: {label}"))?;
+fn activate_workspace(window: &MainWindow, label: &str) -> Result<(), String> {
+    let workspace =
+        workspace_from_label(label).ok_or_else(|| format!("Unsupported workspace: {label}"))?;
     let previous_preferences = profile::gui_preferences_for_gui()?;
-    let current = window.get_profile_name().to_string();
-    let persisted = profile::current_profile_name_for_gui()?;
-    let profiles = gui_profiles_for_mode(mode)?;
-    set_profile_names(window, profiles.clone());
-    window.set_gui_mode(gui_mode_label(mode).into());
-    let selected = if mode != GuiMode::QuickOptimize && profiles.contains(&persisted) {
-        persisted
-    } else if profiles.contains(&current) {
-        current.clone()
-    } else if mode == GuiMode::QuickOptimize && profiles.iter().any(|name| name == "SSE") {
-        "SSE".to_owned()
-    } else {
-        profiles
-            .first()
-            .cloned()
-            .ok_or_else(|| "No profiles are available for this GUI mode.".to_owned())?
-    };
-    if selected != current {
-        window.set_profile_name(selected.as_str().into());
-        apply_profile_defaults(window, &selected)?;
-        refresh_rules(window)?;
-    }
-    if mode == GuiMode::Advanced {
+    window.set_workspace(workspace_label(workspace).into());
+    if workspace == Workspace::Customize {
         restore_rule_context(window, &previous_preferences.selected_pattern)?;
     } else {
         show_selected_rule(window, DEFAULT_RULE_CONTEXT)?;
     }
     save_gui_preferences(window)?;
-    window.set_status_message(format!("Switched to {label} mode.").into());
+    window.set_status_message(format!("Switched to the {label} workspace.").into());
     Ok(())
 }
 
 fn rule_label(index: usize, rule: &FileRule) -> String {
-    let syntax = match rule.kind {
-        FilePatternKind::Glob => "glob",
-        FilePatternKind::RegularExpression => "regex",
+    let description = match rule.kind {
+        FilePatternKind::FolderAndExtension => {
+            let folder = if rule.folder.is_empty() {
+                "Any folder".to_owned()
+            } else {
+                rule.folder.clone()
+            };
+            let extension = if rule.extension.is_empty() {
+                "any extension".to_owned()
+            } else {
+                format!("*{}", rule.extension)
+            };
+            format!("{folder} · {extension}")
+        }
+        FilePatternKind::Glob => format!("glob · {}", rule.pattern),
+        FilePatternKind::RegularExpression => format!("regex · {}", rule.pattern),
     };
-    format!("{:02}. {syntax} · {}", index + 1, rule.pattern)
+    let label = if rule.name.is_empty() {
+        description
+    } else {
+        format!("{} · {description}", rule.name)
+    };
+    format!("{:02}. {label}", index + 1)
 }
 
 fn set_rule_list(window: &MainWindow, rules: &[FileRule]) {
     let labels = rules
         .iter()
         .enumerate()
-        .map(|(index, rule)| SharedString::from(rule_label(index, rule)))
+        .map(|(index, rule)| rule_label(index, rule))
+        .collect::<Vec<_>>();
+    let entries = labels
+        .iter()
+        .map(|label| RuleListEntry {
+            key: label.as_str().into(),
+            label: label.as_str().into(),
+            count: "".into(),
+        })
         .collect::<Vec<_>>();
     let mut contexts = vec![SharedString::from(DEFAULT_RULE_CONTEXT)];
-    contexts.extend(labels.iter().cloned());
-    window.set_profile_rules(ModelRc::new(VecModel::from(labels)));
+    contexts.extend(labels.into_iter().map(SharedString::from));
+    window.set_profile_rules(ModelRc::new(VecModel::from(entries)));
     window.set_rule_contexts(ModelRc::new(VecModel::from(contexts)));
+    window.set_default_rule_count("".into());
+}
+
+fn set_rule_list_with_impact(window: &MainWindow, preview: &manager::JobPreview) {
+    let Ok(rules) = profile::file_rules_for_gui(window.get_profile_name().as_str()) else {
+        return;
+    };
+    let entries = rules
+        .iter()
+        .enumerate()
+        .map(|(index, rule)| {
+            let label: SharedString = rule_label(index, rule).into();
+            let count = preview
+                .files
+                .rule_impacts
+                .get(index)
+                .map_or_else(String::new, |impact| {
+                    format!("{} file(s)", impact.applied_files)
+                });
+            RuleListEntry {
+                key: label.clone(),
+                label,
+                count: count.into(),
+            }
+        })
+        .collect::<Vec<_>>();
+    let default_count = preview
+        .files
+        .rule_impacts
+        .get(rules.len())
+        .map_or_else(String::new, |impact| {
+            format!("{} file(s)", impact.applied_files)
+        });
+    window.set_profile_rules(ModelRc::new(VecModel::from(entries)));
+    window.set_default_rule_count(default_count.into());
 }
 
 fn refresh_rules(window: &MainWindow) -> Result<Vec<FileRule>, String> {
@@ -602,10 +667,15 @@ fn selected_rule(window: &MainWindow) -> Result<(usize, FileRule), String> {
 fn select_rule(window: &MainWindow, index: usize, rule: &FileRule) -> Result<(), String> {
     let label = rule_label(index, rule);
     window.set_selected_rule(label.clone().into());
+    window.set_rule_copy_source(label.clone().into());
     window.set_settings_context(label.into());
+    window.set_rule_name(rule.name.as_str().into());
+    window.set_rule_folder(rule.folder.as_str().into());
+    window.set_rule_extension(rule.extension.as_str().into());
     window.set_rule_pattern(rule.pattern.as_str().into());
     window.set_rule_kind(
         match rule.kind {
+            FilePatternKind::FolderAndExtension => "Folder + extension",
             FilePatternKind::Glob => "Glob",
             FilePatternKind::RegularExpression => "Regular expression",
         }
@@ -628,43 +698,28 @@ fn select_rule(window: &MainWindow, index: usize, rule: &FileRule) -> Result<(),
 
 fn rule_from_editor(window: &MainWindow) -> Result<FileRule, String> {
     let kind_label = window.get_rule_kind().to_string();
+    let name = window.get_rule_name().to_string();
     match kind_label.as_str() {
-        "Folder + extension" => {
-            let folder = window
-                .get_rule_folder()
-                .trim()
-                .trim_matches(|character| character == '/' || character == '\\')
-                .to_owned();
-            let mut extension = window.get_rule_extension().trim().to_owned();
-            if extension.is_empty() {
-                return Err("Enter a file extension, such as .dds.".to_owned());
-            }
-            if !extension.starts_with('.') {
-                extension.insert(0, '.');
-            }
-            let pattern = if folder.is_empty() {
-                format!("*{extension}")
-            } else {
-                format!("{folder}/*{extension}")
-            };
-            Ok(FileRule {
-                pattern,
-                kind: FilePatternKind::Glob,
-            })
-        }
+        "Folder + extension" => profile::make_file_rule(
+            FilePatternKind::FolderAndExtension,
+            "",
+            &name,
+            window.get_rule_folder().as_str(),
+            window.get_rule_extension().as_str(),
+        ),
         "Glob" | "Regular expression" => {
             let pattern = window.get_rule_pattern().trim().to_owned();
-            if pattern.is_empty() {
-                return Err("Enter a glob or regular-expression pattern.".to_owned());
-            }
-            Ok(FileRule {
-                pattern,
-                kind: if kind_label == "Glob" {
+            profile::make_file_rule(
+                if kind_label == "Glob" {
                     FilePatternKind::Glob
                 } else {
                     FilePatternKind::RegularExpression
                 },
-            })
+                &pattern,
+                &name,
+                "",
+                "",
+            )
         }
         _ => Err(format!("Unsupported file pattern editor: {kind_label}")),
     }
@@ -672,10 +727,20 @@ fn rule_from_editor(window: &MainWindow) -> Result<FileRule, String> {
 
 fn add_rule(window: &MainWindow) -> Result<(), String> {
     let rule = rule_from_editor(window)?;
-    let rules = profile::add_file_rule_for_gui(window.get_profile_name().as_str(), rule)?;
+    let copy_source = window.get_rule_copy_source().to_string();
+    let copy_from = if copy_source == DEFAULT_RULE_CONTEXT {
+        None
+    } else {
+        Some(rule_from_label(window.get_profile_name().as_str(), &copy_source)?.1)
+    };
+    let rules = profile::add_file_rule_for_gui(
+        window.get_profile_name().as_str(),
+        rule,
+        copy_from.as_ref(),
+    )?;
     set_rule_list(window, &rules);
-    if let Some((index, last)) = rules.iter().enumerate().next_back() {
-        select_rule(window, index, last)?;
+    if let Some((index, first)) = rules.iter().enumerate().next() {
+        select_rule(window, index, first)?;
     }
     Ok(())
 }
@@ -724,6 +789,7 @@ fn delete_selected_rule(window: &MainWindow) -> Result<(), String> {
 fn show_selected_rule(window: &MainWindow, label: &str) -> Result<(), String> {
     if label == DEFAULT_RULE_CONTEXT {
         window.set_selected_rule("".into());
+        window.set_rule_copy_source(DEFAULT_RULE_CONTEXT.into());
         window.set_settings_context(DEFAULT_RULE_CONTEXT.into());
         let defaults = profile::profile_defaults_for_gui(window.get_profile_name().as_str())?;
         window.set_rule_pack(defaults.operations.pack);
@@ -789,15 +855,8 @@ fn apply_profile_defaults(window: &MainWindow, name: &str) -> Result<(), String>
     window.set_settings_context(DEFAULT_RULE_CONTEXT.into());
     window.set_target_game(game_label(defaults.target_game).into());
     window.set_archive_operation(archive_operation_label(defaults.operations.archive).into());
-    window.set_dry_run(defaults.dry_run);
     window.set_pack_by_default(defaults.operations.pack);
-    window.set_input_folder(defaults.input_path.into());
-    window.set_several_mods(defaults.several_mods);
-    window.set_scope_mode(if defaults.several_mods {
-        "Several mods".into()
-    } else {
-        "One mod".into()
-    });
+    window.set_bsa_max_size_mb(defaults.operations.bsa_max_size_mb.min(1_000_000) as i32);
     window.set_include_meshes(defaults.operations.assets.contains(&AssetOperation::Meshes));
     window.set_include_textures(
         defaults
@@ -931,6 +990,8 @@ fn operations_from_window(window: &MainWindow) -> Result<JobOperations, String> 
     Ok(JobOperations {
         assets,
         archive,
+        bsa_max_size_mb: u32::try_from(window.get_bsa_max_size_mb())
+            .map_err(|error| format!("Invalid maximum archive size: {error}"))?,
         dry_run: window.get_dry_run(),
         pack: window.get_pack_by_default(),
         remove_packed_files: window.get_remove_packed_files(),
@@ -954,27 +1015,62 @@ fn operations_from_window(window: &MainWindow) -> Result<JobOperations, String> 
 }
 
 fn make_job(window: &MainWindow) -> Result<JobDraft, String> {
-    if !window.get_selected_rule().is_empty() {
+    let workspace_label = window.get_workspace().to_string();
+    let workspace = workspace_from_label(&workspace_label)
+        .ok_or_else(|| format!("Unsupported workspace: {workspace_label}"))?;
+    if workspace == Workspace::Customize && !window.get_selected_rule().is_empty() {
         save_selected_rule_options(window)?;
     }
     update_scope_summary(window);
-    let target_label = window.get_target_game().to_string();
-    let target_game = game_from_label(&target_label)
-        .ok_or_else(|| format!("Unsupported target game: {target_label}"))?;
-    let operations = operations_from_window(window)?;
-    let task = match operations.archive {
-        ArchiveJobOperation::None => TaskKind::PrepareAssets,
-        ArchiveJobOperation::Create => TaskKind::CreateArchive,
-        ArchiveJobOperation::Extract => TaskKind::ExtractArchive,
+    let (task, quick_task, profile_name, target_game, operations) = match workspace {
+        Workspace::QuickTasks => {
+            let task_label = window.get_quick_task().to_string();
+            let quick_task = quick_task_from_label(&task_label)
+                .ok_or_else(|| format!("Unsupported quick task: {task_label}"))?;
+            let target_label = window.get_quick_target_game().to_string();
+            let target_game = game_from_label(&target_label)
+                .ok_or_else(|| format!("Unsupported quick-task game: {target_label}"))?;
+            let remove_packed_files = window.get_quick_remove_packed_files();
+            let operations = profile::quick_task_operations(
+                target_game,
+                quick_task,
+                remove_packed_files,
+                window.get_dry_run(),
+            )?;
+            let task = match quick_task {
+                QuickTask::PrepareSkyrimAssets => TaskKind::PrepareAssets,
+                QuickTask::ExtractBsa => TaskKind::ExtractArchive,
+                QuickTask::CreateBsa => TaskKind::CreateArchive,
+            };
+            (
+                task,
+                Some(quick_task),
+                quick_task_label(quick_task).to_owned(),
+                target_game,
+                operations,
+            )
+        }
+        Workspace::Customize => {
+            let target_label = window.get_target_game().to_string();
+            let target_game = game_from_label(&target_label)
+                .ok_or_else(|| format!("Unsupported target game: {target_label}"))?;
+            let profile_name = window.get_profile_name().to_string();
+            if profile_name.trim().is_empty() {
+                return Err("Choose a profile before continuing.".to_owned());
+            }
+            (
+                TaskKind::Custom,
+                None,
+                profile_name,
+                target_game,
+                operations_from_window(window)?,
+            )
+        }
     };
-
-    let profile_name = window.get_profile_name().to_string();
-    if profile_name.trim().is_empty() {
-        return Err("Choose a profile before continuing.".to_owned());
-    }
 
     Ok(JobDraft {
         task,
+        quick_task,
         profile_name,
         scope: scope_for_input(
             window.get_input_folder().as_str(),
@@ -990,7 +1086,34 @@ fn make_job(window: &MainWindow) -> Result<JobDraft, String> {
 }
 
 fn runtime_profile(job: &JobDraft) -> Result<crate::RuntimeProfile, String> {
-    profile::runtime_profile_for_job(&job.profile_name, job.target_game, job.operations.clone())
+    if job.quick_task.is_some() {
+        profile::runtime_profile_for_quick_task(job.target_game, job.operations.clone())
+    } else {
+        profile::runtime_profile_for_job(&job.profile_name, job.target_game, job.operations.clone())
+    }
+}
+
+fn job_context_summary(job: &JobDraft) -> String {
+    let subject = if job.quick_task.is_some() {
+        format!("Quick task: {}", job_task_label(job))
+    } else {
+        format!("Profile: {}", job.profile_name)
+    };
+    let mut lines = vec![
+        subject,
+        format!("Target game: {}", game_label(job.target_game)),
+        job.scope.summary(),
+        if job.dry_run {
+            "Action: dry run; no files will be changed.".to_owned()
+        } else {
+            "Action: run; processing may modify or remove files.".to_owned()
+        },
+    ];
+    if job.quick_task == Some(QuickTask::CreateBsa) && job.operations.remove_packed_files {
+        lines
+            .push("Loose source files will be removed only after archive verification.".to_owned());
+    }
+    lines.join("\n")
 }
 
 fn update_scope_summary(window: &MainWindow) {
@@ -1084,20 +1207,27 @@ fn launch_preview(
             return;
         }
     };
+    if let Err(error) = save_run_context(window) {
+        window.set_status_message(error.into());
+        return;
+    }
     let input_paths = job.scope.folders();
+    let quick_task = job.quick_task;
     window.set_included_mods_summary(job.scope.summary().into());
     window.set_busy(true);
     window.set_status_message("Building the preview…".into());
     workflow_window.set_busy(true);
+    workflow_window.set_in_run(false);
     workflow_window.set_progress_fraction(0.0);
+    workflow_window.set_run_context_summary(job_context_summary(&job).into());
     workflow_window
-        .set_status_message(format!("Building the {} preview…", task_label(job.task)).into());
+        .set_status_message(format!("Building the {} preview…", job_task_label(&job)).into());
     if show_workflow_window {
         let _ = workflow_window.show();
     }
     let sender = sender.clone();
     thread::spawn(move || {
-        let result = manager::preview_job(&input_paths, &runtime_profile);
+        let result = manager::preview_job(&input_paths, &runtime_profile, quick_task);
         let _ = sender.send(UiEvent::PreviewFinished(result));
     });
 }
@@ -1130,14 +1260,30 @@ fn launch_run(window: &MainWindow, workflow_window: &WorkflowWindow, sender: &Se
             return;
         }
     };
-    if let Err(error) = profile::save_profile_for_job(
-        &job.profile_name,
-        &job.profile_name,
-        job.target_game,
-        job.operations.clone(),
-        window.get_input_folder().as_str(),
-        window.get_several_mods(),
-    ) {
+    if job.quick_task == Some(QuickTask::CreateBsa)
+        && !job.dry_run
+        && job.operations.remove_packed_files
+        && message_box_yes_no(
+            "Remove packed source files?",
+            "After each archive is created and verified, CAO will remove the loose files it contains. This cannot be undone. Continue?",
+            MessageBoxIcon::Warning,
+            YesNo::No,
+        ) != YesNo::Yes
+    {
+        return;
+    }
+    if let Err(error) = save_run_context(window) {
+        window.set_status_message(error.into());
+        return;
+    }
+    if job.quick_task.is_none()
+        && let Err(error) = profile::save_profile_for_job(
+            &job.profile_name,
+            &job.profile_name,
+            job.target_game,
+            job.operations.clone(),
+        )
+    {
         window.set_status_message(error.into());
         return;
     }
@@ -1149,20 +1295,23 @@ fn launch_run(window: &MainWindow, workflow_window: &WorkflowWindow, sender: &Se
         }
     };
     let input_paths = job.scope.folders();
+    let quick_task = job.quick_task;
     window.set_included_mods_summary(job.scope.summary().into());
     window.set_busy(true);
-    window.set_status_message(format!("Building a final {} preview…", task_label(job.task)).into());
+    window.set_status_message(format!("Building a final {} preview…", job_task_label(&job)).into());
     workflow_window.set_busy(true);
+    workflow_window.set_in_run(false);
     workflow_window.set_progress_fraction(0.0);
+    workflow_window.set_run_context_summary(job_context_summary(&job).into());
     workflow_window
         .set_processing_summary("Checking the final processing plan before confirmation…".into());
     workflow_window.set_status_message("Reviewing the final run plan…".into());
     let _ = workflow_window.show();
     let sender = sender.clone();
     thread::spawn(move || {
-        let result = manager::preview_job(&input_paths, &runtime_profile);
+        let result = manager::preview_job(&input_paths, &runtime_profile, quick_task);
         let _ = sender.send(UiEvent::RunPreviewReady {
-            result,
+            result: Box::new(result),
             job,
             input_paths,
             runtime_profile,
@@ -1171,6 +1320,10 @@ fn launch_run(window: &MainWindow, workflow_window: &WorkflowWindow, sender: &Se
 }
 
 fn save_profile(window: &MainWindow, profile_manager: &ProfileManagerWindow) {
+    if let Err(error) = save_run_context(window) {
+        window.set_status_message(error.into());
+        return;
+    }
     if let Err(error) = save_selected_rule_options(window) {
         window.set_status_message(error.into());
         return;
@@ -1196,8 +1349,6 @@ fn save_profile(window: &MainWindow, profile_manager: &ProfileManagerWindow) {
         window.get_profile_name().as_str(),
         target_game,
         operations,
-        window.get_input_folder().as_str(),
-        window.get_several_mods(),
     ) {
         Ok(names) => {
             set_profile_names(window, names);
@@ -1220,7 +1371,7 @@ fn save_profile(window: &MainWindow, profile_manager: &ProfileManagerWindow) {
                 return;
             }
             window.set_status_message(
-                "Profile saved with the current input folder and one/several-mod scope. Child selections apply to this run only.".into(),
+                "Profile processing settings saved. Input path, scope, and dry run are shared across profiles.".into(),
             );
         }
         Err(error) => window.set_status_message(error.into()),
@@ -1327,9 +1478,7 @@ fn import_profile(
         return Ok(());
     };
     let (name, _) = profile::import_profile_for_gui(Path::new(&path))?;
-    let mode = gui_mode_from_label(window.get_gui_mode().as_str())
-        .ok_or_else(|| "Unsupported GUI mode.".to_owned())?;
-    set_profile_names(window, gui_profiles_for_mode(mode)?);
+    set_profile_names(window, profile::profile_names_for_gui()?);
     window.set_profile_name(name.as_str().into());
     apply_profile_defaults(window, &name)?;
     refresh_rules(window)?;
@@ -1358,46 +1507,13 @@ fn export_profile(window: &MainWindow) -> Result<(), String> {
     Ok(())
 }
 
-fn task_changed(window: &MainWindow, label: &str) {
-    let Some(task) = task_from_label(label) else {
-        window.set_status_message(format!("Unsupported task choice: {label}").into());
-        return;
-    };
-    window.set_task(task_label(task).into());
-    match task {
-        TaskKind::PrepareAssets => {
-            window.set_archive_operation(archive_operation_label(ArchiveJobOperation::None).into());
-            window.set_include_meshes(true);
-            window.set_include_textures(true);
-            window.set_include_animations(true);
-        }
-        TaskKind::ExtractArchive => {
-            window.set_archive_operation(
-                archive_operation_label(ArchiveJobOperation::Extract).into(),
-            );
-            window.set_include_meshes(false);
-            window.set_include_textures(false);
-            window.set_include_animations(false);
-        }
-        TaskKind::CreateArchive => {
-            window
-                .set_archive_operation(archive_operation_label(ArchiveJobOperation::Create).into());
-            window.set_include_meshes(false);
-            window.set_include_textures(false);
-            window.set_include_animations(false);
-        }
-        TaskKind::Custom => {}
-    }
-}
-
 fn handle_events(
     window: &slint::Weak<MainWindow>,
     profile_manager: &ProfileManagerWindow,
     workflow_window: &WorkflowWindow,
     receiver: &Receiver<UiEvent>,
     sender: &Sender<UiEvent>,
-    current_preview: &Rc<RefCell<Option<manager::JobPreview>>>,
-    live_report: &Rc<RefCell<manager::RunReport>>,
+    state: &UiEventState,
 ) {
     if let Some(window) = window.upgrade() {
         profile_manager.set_busy(window.get_busy());
@@ -1409,9 +1525,10 @@ fn handle_events(
         match event {
             UiEvent::PreviewFinished(Ok(preview)) => {
                 update_preview_windows(&window, workflow_window, &preview);
-                *current_preview.borrow_mut() = Some(preview);
+                *state.current_preview.borrow_mut() = Some(preview);
                 window.set_busy(false);
                 workflow_window.set_busy(false);
+                workflow_window.set_in_run(false);
                 window.set_status_message("Preview updated from CAO's processing rules.".into());
                 workflow_window
                     .set_status_message("Preview updated from CAO's processing rules.".into());
@@ -1420,28 +1537,34 @@ fn handle_events(
                 workflow_window.set_processing_summary(format!("Preview failed: {error}").into());
                 workflow_window.set_status_message("Preview failed; no files were changed.".into());
                 workflow_window.set_busy(false);
+                workflow_window.set_in_run(false);
                 window.set_busy(false);
                 window.set_status_message("Preview failed; no files were changed.".into());
             }
-            UiEvent::RunPreviewReady {
-                result: Err(error), ..
-            } => {
+            UiEvent::RunPreviewReady { result, .. } if result.is_err() => {
+                let Err(error) = *result else {
+                    unreachable!("checked the final preview error above")
+                };
                 workflow_window
                     .set_processing_summary(format!("Run was not started: {error}").into());
                 workflow_window
                     .set_status_message("Final preview failed; no files were changed.".into());
                 workflow_window.set_busy(false);
+                workflow_window.set_in_run(false);
                 window.set_busy(false);
                 window.set_status_message("Final preview failed; no files were changed.".into());
             }
             UiEvent::RunPreviewReady {
-                result: Ok(preview),
+                result,
                 job,
                 input_paths,
                 runtime_profile,
             } => {
+                let Ok(preview) = *result else {
+                    unreachable!("final preview errors are handled above")
+                };
                 update_preview_windows(&window, workflow_window, &preview);
-                *current_preview.borrow_mut() = Some(preview.clone());
+                *state.current_preview.borrow_mut() = Some(preview.clone());
                 workflow_window.set_busy(false);
                 workflow_window
                     .set_status_message("Review the final plan before processing.".into());
@@ -1462,10 +1585,19 @@ fn handle_events(
                     }))
                     .collect::<Vec<_>>()
                     .join(", ");
+                let subject = if job.quick_task.is_some() {
+                    format!("Quick task: {}", job_task_label(&job))
+                } else {
+                    format!("Profile: {}", job.profile_name)
+                };
+                let size_limit = if job.operations.bsa_max_size_mb == 0 {
+                    "game default".to_owned()
+                } else {
+                    format!("{} MiB", job.operations.bsa_max_size_mb)
+                };
                 let review = format!(
-                    "Task: {}\nProfile: {}\nTarget: {}\n{}\nMode: {}\nOperations: {}\n\n{}\n\n{}\n\nSide effects:\n{}\n\nStart processing?",
-                    task_label(job.task),
-                    job.profile_name,
+                    "{}\nTarget: {}\n{}\nMode: {}\nOperations: {}\nMaximum archive size: {}\n\n{}\n\n{}\n\nSide effects:\n{}\n\nStart processing?",
+                    subject,
                     game_label(job.target_game),
                     job.scope.summary(),
                     if job.dry_run {
@@ -1474,10 +1606,12 @@ fn handle_events(
                         "Apply changes"
                     },
                     operations,
+                    size_limit,
                     preview.file_summary(),
                     preview.processing_summary(),
                     preview.impact_summary()
                 );
+                workflow_window.set_run_context_summary(review.clone().into());
                 if message_box_yes_no(
                     "Review CAO job",
                     &review,
@@ -1489,6 +1623,7 @@ fn handle_events(
                     window
                         .set_status_message("Run canceled. The preview is still available.".into());
                     workflow_window.set_busy(false);
+                    workflow_window.set_in_run(false);
                     workflow_window.set_progress_fraction(0.0);
                     workflow_window
                         .set_status_message("Run canceled. The preview is still available.".into());
@@ -1500,21 +1635,31 @@ fn handle_events(
                     "Processing: 0 completed · 0 skipped · 0 failed".into(),
                 );
                 workflow_window.set_busy(true);
+                workflow_window.set_in_run(true);
                 workflow_window.set_status_message("Processing…".into());
                 let sender = sender.clone();
+                let quick_task = job.quick_task;
+                let cancellation = Arc::new(AtomicBool::new(false));
+                *state.run_cancellation.borrow_mut() = Some(cancellation.clone());
                 thread::spawn(move || {
-                    let result = manager::run_job(&input_paths, runtime_profile, |event| {
-                        let _ = sender.send(UiEvent::RunProgress(event));
-                    });
+                    let result = manager::run_job_cancellable(
+                        &input_paths,
+                        runtime_profile,
+                        quick_task,
+                        cancellation,
+                        |event| {
+                            let _ = sender.send(UiEvent::RunProgress(event));
+                        },
+                    );
                     let _ = sender.send(UiEvent::RunFinished(result));
                 });
             }
             UiEvent::RunProgress(event) => match event {
                 manager::RunEvent::StageChanged { mod_path, stage } => {
-                    let fraction = if stage == manager::RunStage::Finished {
-                        1.0
-                    } else {
-                        0.0
+                    let fraction = match stage {
+                        manager::RunStage::Finished => 1.0,
+                        manager::RunStage::Cancelled => workflow_window.get_progress_fraction(),
+                        _ => 0.0,
                     };
                     workflow_window.set_progress_fraction(fraction);
                     let message = format!("{} — {mod_path}", run_stage_label(stage));
@@ -1546,8 +1691,9 @@ fn handle_events(
                     window.set_status_message(message.into());
                 }
                 manager::RunEvent::ItemFinished(outcome) => {
-                    live_report.borrow_mut().record(&outcome);
-                    workflow_window.set_processing_summary(live_report.borrow().summary().into());
+                    state.live_report.borrow_mut().record(&outcome);
+                    workflow_window
+                        .set_processing_summary(state.live_report.borrow().summary().into());
                     if outcome.status == manager::WorkStatus::Failed {
                         let message = format!(
                             "Failed: {} — {}",
@@ -1565,34 +1711,45 @@ fn handle_events(
                     message,
                     ..
                 } => {
-                    live_report.borrow_mut().record_batch(status, count);
-                    workflow_window.set_processing_summary(live_report.borrow().summary().into());
+                    state.live_report.borrow_mut().record_batch(status, count);
+                    workflow_window
+                        .set_processing_summary(state.live_report.borrow().summary().into());
                     workflow_window.set_status_message(format!("{message} — {path}").into());
                     window.set_status_message(message.into());
                 }
             },
             UiEvent::RunFinished(Ok(report)) => {
-                *live_report.borrow_mut() = report.clone();
-                workflow_window.set_progress_fraction(1.0);
+                *state.live_report.borrow_mut() = report.clone();
+                *state.run_cancellation.borrow_mut() = None;
+                if !report.cancelled {
+                    workflow_window.set_progress_fraction(1.0);
+                }
                 workflow_window.set_processing_summary(run_report_details(&report).into());
                 workflow_window.set_busy(false);
+                workflow_window.set_in_run(false);
                 window.set_busy(false);
-                window.set_status_message(if report.failed == 0 {
+                window.set_status_message(if report.cancelled {
+                    "Processing stopped. Review partial results in the progress window.".into()
+                } else if report.failed == 0 {
                     "Processing finished. Review the progress window for counts.".into()
                 } else {
                     "Processing finished with failures. Check the progress window.".into()
                 });
-                workflow_window.set_status_message(if report.failed == 0 {
+                workflow_window.set_status_message(if report.cancelled {
+                    "Stopped before all work was complete.".into()
+                } else if report.failed == 0 {
                     "Processing finished.".into()
                 } else {
                     "Processing finished with failures.".into()
                 });
             }
             UiEvent::RunFinished(Err(error)) => {
+                *state.run_cancellation.borrow_mut() = None;
                 workflow_window.set_progress_fraction(0.0);
                 window.set_busy(false);
                 workflow_window.set_processing_summary(format!("Run failed: {error}").into());
                 workflow_window.set_busy(false);
+                workflow_window.set_in_run(false);
                 workflow_window.set_status_message("Processing failed.".into());
                 window.set_status_message(
                     "Processing failed. No further folders were started.".into(),
@@ -1605,16 +1762,14 @@ fn handle_events(
 pub(super) fn run() -> Result<(), String> {
     logger::init()?;
     let preferences = profile::gui_preferences_for_gui()?;
-    let mode = startup_gui_mode(&preferences);
-    let profile_names = gui_profiles_for_mode(mode)?;
+    let run_context = profile::run_context_for_gui()?;
+    let profile_names = profile::profile_names_for_gui()?;
     let Some(initial_profile) = profile_names.first().cloned() else {
         return Err("CAO settings contain no profiles.".to_owned());
     };
     let current_profile = profile::current_profile_name_for_gui()?;
     let initial_profile = if profile_names.contains(&current_profile) {
         current_profile.clone()
-    } else if mode == GuiMode::QuickOptimize && profile_names.iter().any(|name| name == "SSE") {
-        "SSE".to_owned()
     } else {
         initial_profile
     };
@@ -1626,8 +1781,8 @@ pub(super) fn run() -> Result<(), String> {
     let workflow_weak = workflow_window.as_weak();
     set_profile_names(&window, profile_names);
     window.set_profile_name(initial_profile.as_str().into());
-    window.set_gui_mode(gui_mode_label(mode).into());
-    window.set_remember_gui_mode(preferences.remember_mode);
+    window.set_workspace(workspace_label(preferences.workspace).into());
+    window.set_quick_target_game(game_label(preferences.quick_target_game).into());
     window.set_dark_theme(gui_theme_is_dark(preferences.theme));
     window
         .global::<CAOTheme>()
@@ -1645,24 +1800,36 @@ pub(super) fn run() -> Result<(), String> {
         .global::<CAOTheme>()
         .set_dark(gui_theme_is_dark(preferences.theme));
     workflow_window.global::<CAOTheme>().invoke_apply();
-    window.set_active_tab("bsa".into());
+    window.set_active_tab("overview".into());
     apply_profile_defaults(&window, &initial_profile)?;
     refresh_rules(&window)?;
     profile_manager.set_target_game(window.get_target_game());
-    if mode == GuiMode::Advanced {
+    window.set_input_folder(run_context.input_path.clone().into());
+    let several_mods = run_context.optimization_mode == OptimizationMode::SeveralMods;
+    window.set_several_mods(several_mods);
+    window.set_scope_mode(if several_mods {
+        "Several mods".into()
+    } else {
+        "One mod".into()
+    });
+    window.set_dry_run(run_context.dry_run);
+    if preferences.workspace == Workspace::Customize {
         restore_rule_context(&window, &preferences.selected_pattern)?;
     } else {
         show_selected_rule(&window, DEFAULT_RULE_CONTEXT)?;
     }
-    window.set_active_tab("bsa".into());
     update_scope_summary(&window);
 
     let (sender, receiver) = mpsc::channel::<UiEvent>();
     let weak_window = window.as_weak();
     let current_preview = Rc::new(RefCell::new(None));
-    let timer_preview = current_preview.clone();
     let live_report = Rc::new(RefCell::new(manager::RunReport::default()));
-    let timer_report = live_report.clone();
+    let run_cancellation = Rc::new(RefCell::new(None::<Arc<AtomicBool>>));
+    let timer_state = UiEventState {
+        current_preview: current_preview.clone(),
+        live_report: live_report.clone(),
+        run_cancellation: run_cancellation.clone(),
+    };
     let timer_sender = sender.clone();
     let timer_workflow = workflow_weak.clone();
     let timer_profile_manager = profile_manager_weak.clone();
@@ -1677,8 +1844,7 @@ pub(super) fn run() -> Result<(), String> {
                 &workflow_window,
                 &receiver,
                 &timer_sender,
-                &timer_preview,
-                &timer_report,
+                &timer_state,
             );
         }
     });
@@ -1690,6 +1856,10 @@ pub(super) fn run() -> Result<(), String> {
     let configuration_workflow = workflow_weak.clone();
     window.on_configuration_changed(move || {
         if let Some(window) = configuration_window.upgrade() {
+            if let Err(error) = save_run_context(&window) {
+                window.set_status_message(error.into());
+                return;
+            }
             schedule_preview(
                 &configuration_timer,
                 window.as_weak(),
@@ -1706,6 +1876,10 @@ pub(super) fn run() -> Result<(), String> {
     window.on_choose_folder(move || {
         if let Some(window) = browse_window.upgrade() {
             choose_folder(&window);
+            if let Err(error) = save_run_context(&window) {
+                window.set_status_message(error.into());
+                return;
+            }
             schedule_preview(
                 &browse_timer,
                 window.as_weak(),
@@ -1836,7 +2010,7 @@ pub(super) fn run() -> Result<(), String> {
         if let (Some(window), Some(_profile_manager)) = (
             profile_export_main.upgrade(),
             profile_export_manager.upgrade(),
-        ) && let Err(error) = export_profile(&window)
+        ) && let Err(error) = save_run_context(&window).and_then(|()| export_profile(&window))
         {
             window.set_status_message(error.into());
         }
@@ -1896,6 +2070,29 @@ pub(super) fn run() -> Result<(), String> {
         if let Some(workflow) = workflow_close.upgrade() {
             let _ = workflow.hide();
         }
+    });
+
+    let cancel_from_button = run_cancellation.clone();
+    let cancel_button_workflow = workflow_weak.clone();
+    workflow_window.on_cancel_run(move || {
+        if let Some(cancellation) = cancel_from_button.borrow().as_ref() {
+            cancellation.store(true, Ordering::Release);
+            if let Some(workflow) = cancel_button_workflow.upgrade() {
+                workflow.set_status_message("Stopping after the current file or archive…".into());
+            }
+        }
+    });
+
+    let cancel_from_close = run_cancellation.clone();
+    let close_request_workflow = workflow_weak.clone();
+    workflow_window.window().on_close_requested(move || {
+        if let Some(workflow) = close_request_workflow.upgrade()
+            && workflow.get_in_run()
+            && let Some(cancellation) = cancel_from_close.borrow().as_ref()
+        {
+            cancellation.store(true, Ordering::Release);
+        }
+        slint::CloseRequestResponse::HideWindow
     });
 
     let workflow_example_main = window.as_weak();
@@ -1996,38 +2193,55 @@ pub(super) fn run() -> Result<(), String> {
         }
     });
 
-    let mode_window = window.as_weak();
-    let mode_timer = preview_debounce.clone();
-    let mode_sender = sender.clone();
-    let mode_workflow = workflow_weak.clone();
-    let mode_profile_manager = profile_manager_weak.clone();
-    window.on_gui_mode_changed(move |label| {
-        if let Some(window) = mode_window.upgrade() {
-            match activate_gui_mode(&window, label.as_str()) {
-                Ok(()) => {
-                    if let Some(profile_manager) = mode_profile_manager.upgrade() {
-                        profile_manager.set_current_profile(window.get_profile_name());
-                        profile_manager.set_profile_save_name(window.get_profile_name());
-                        profile_manager.set_target_game(window.get_target_game());
-                    }
-                    schedule_preview(
-                        &mode_timer,
-                        window.as_weak(),
-                        mode_workflow.clone(),
-                        mode_sender.clone(),
-                    );
-                }
+    let workspace_window = window.as_weak();
+    let workspace_timer = preview_debounce.clone();
+    let workspace_sender = sender.clone();
+    let workspace_workflow = workflow_weak.clone();
+    window.on_workspace_changed(move |label| {
+        if let Some(window) = workspace_window.upgrade() {
+            match activate_workspace(&window, label.as_str()) {
+                Ok(()) => schedule_preview(
+                    &workspace_timer,
+                    window.as_weak(),
+                    workspace_workflow.clone(),
+                    workspace_sender.clone(),
+                ),
                 Err(error) => window.set_status_message(error.into()),
             }
         }
     });
 
-    let remember_window = window.as_weak();
-    window.on_remember_mode_changed(move |_| {
-        if let Some(window) = remember_window.upgrade()
-            && let Err(error) = save_gui_preferences(&window)
-        {
-            window.set_status_message(error.into());
+    let quick_task_window = window.as_weak();
+    window.on_quick_task_changed(move |label| {
+        if let Some(window) = quick_task_window.upgrade() {
+            if quick_task_from_label(label.as_str()).is_some() {
+                window.set_status_message(format!("Selected quick task: {}.", label).into());
+            } else {
+                window.set_status_message(format!("Unsupported quick task: {label}").into());
+            }
+        }
+    });
+
+    let quick_target_window = window.as_weak();
+    let quick_target_timer = preview_debounce.clone();
+    let quick_target_sender = sender.clone();
+    let quick_target_workflow = workflow_weak.clone();
+    window.on_quick_target_game_changed(move |label| {
+        if let Some(window) = quick_target_window.upgrade() {
+            if matches!(game_from_label(label.as_str()), Some(Game::Sle | Game::Sse)) {
+                match save_gui_preferences(&window) {
+                    Ok(()) => schedule_preview(
+                        &quick_target_timer,
+                        window.as_weak(),
+                        quick_target_workflow.clone(),
+                        quick_target_sender.clone(),
+                    ),
+                    Err(error) => window.set_status_message(error.into()),
+                }
+            } else {
+                window
+                    .set_status_message("Quick tasks support Skyrim LE and Skyrim SE only.".into());
+            }
         }
     });
 
@@ -2063,37 +2277,21 @@ pub(super) fn run() -> Result<(), String> {
         }
     });
 
-    let dry_run_window = window.as_weak();
-    let dry_run_timer = preview_debounce.clone();
-    let dry_run_sender = sender.clone();
-    let dry_run_workflow = workflow_weak.clone();
-    window.on_dry_run_changed(move |_| {
-        if let Some(window) = dry_run_window.upgrade() {
-            window.set_status_message(if window.get_dry_run() {
-                "Dry run is enabled; processing will not write changes.".into()
-            } else {
-                "Dry run is disabled; Run may change files and archives.".into()
-            });
-            schedule_preview(
-                &dry_run_timer,
-                window.as_weak(),
-                dry_run_workflow.clone(),
-                dry_run_sender.clone(),
-            );
-        }
-    });
-
-    let task_window = window.as_weak();
-    window.on_task_changed(move |label| {
-        if let Some(window) = task_window.upgrade() {
-            task_changed(&window, label.as_str());
-        }
-    });
-
     let scope_window = window.as_weak();
     window.on_scope_changed(move |_| {
         if let Some(window) = scope_window.upgrade() {
             update_scope_summary(&window);
+        }
+    });
+
+    let dry_run_window = window.as_weak();
+    window.on_dry_run_changed(move |dry_run| {
+        if let Some(window) = dry_run_window.upgrade() {
+            window.set_status_message(if dry_run {
+                "Dry run is enabled; Run will report planned work without changing files.".into()
+            } else {
+                "Dry run is disabled; Run may change files and archives.".into()
+            });
         }
     });
 
@@ -2117,6 +2315,18 @@ pub(super) fn run() -> Result<(), String> {
         }
     });
 
+    let quick_remove_window = window.as_weak();
+    window.on_quick_remove_packed_files_changed(move |remove| {
+        if let Some(window) = quick_remove_window.upgrade() {
+            window.set_status_message(if remove {
+                "A real Create BSAs run will remove loose files after their archives are verified."
+                    .into()
+            } else {
+                "Quick Create BSAs will preserve loose source files.".into()
+            });
+        }
+    });
+
     let add_rule_window = window.as_weak();
     let add_rule_timer = preview_debounce.clone();
     let add_rule_sender = sender.clone();
@@ -2129,7 +2339,9 @@ pub(super) fn run() -> Result<(), String> {
                         window.set_status_message(error.into());
                         return;
                     }
-                    window.set_status_message("Rule added after the existing rules.".into());
+                    window.set_status_message(
+                        "Rule added at the top; earlier rules take precedence.".into(),
+                    );
                     schedule_preview(
                         &add_rule_timer,
                         window.as_weak(),
@@ -2345,10 +2557,10 @@ mod tests {
     };
 
     use super::{
-        JobScope, gui_mode_from_label, gui_mode_label, resize_options_from_values, scope_for_input,
-        startup_gui_mode,
+        JobScope, quick_task_from_label, resize_options_from_values, scope_for_input,
+        workspace_from_label, workspace_label,
     };
-    use crate::profile::{GuiMode, GuiPreferences, GuiTheme};
+    use crate::profile::{Game, GuiPreferences, GuiTheme, QuickTask, Workspace};
 
     struct TempDirectory(PathBuf);
 
@@ -2393,24 +2605,22 @@ mod tests {
     }
 
     #[test]
-    fn gui_mode_is_only_restored_when_remember_is_enabled() {
+    fn workspace_and_quick_task_labels_round_trip() {
         let preferences = GuiPreferences {
-            mode: GuiMode::Advanced,
-            remember_mode: false,
+            workspace: Workspace::Customize,
+            quick_target_game: Game::Sse,
             theme: GuiTheme::Dark,
             selected_pattern: "*.dds".to_owned(),
         };
-        assert_eq!(startup_gui_mode(&preferences), GuiMode::QuickOptimize);
-
-        let preferences = GuiPreferences {
-            remember_mode: true,
-            ..preferences
-        };
-        assert_eq!(startup_gui_mode(&preferences), GuiMode::Advanced);
         assert_eq!(
-            gui_mode_from_label(gui_mode_label(GuiMode::Medium)),
-            Some(GuiMode::Medium)
+            workspace_from_label(workspace_label(preferences.workspace)),
+            Some(Workspace::Customize)
         );
+        assert_eq!(
+            quick_task_from_label("Create BSAs"),
+            Some(QuickTask::CreateBsa)
+        );
+        assert_eq!(quick_task_from_label("Unknown"), None);
     }
 
     #[test]

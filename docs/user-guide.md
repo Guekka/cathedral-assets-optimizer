@@ -5,21 +5,32 @@ preview is not a backup.
 
 ## Desktop UI
 
-Launch CAO without arguments to open the desktop workflow. Choose a common task or use the custom
-operation controls, select one mod folder or a parent folder containing mod folders, and choose the
-target game. When parent-folder scope is enabled, CAO includes the direct child folders listed in the
-preview.
+Launch CAO without arguments to open the desktop workflow. The **Quick tasks** workspace offers
+recommended Skyrim asset preparation plus BSA extraction and creation. **Customize** exposes saved
+profiles, operation settings, file rules, and the profile manager. Quick tasks use a separate Skyrim
+LE/SSE target-game selector; Customize uses the selected profile's game.
+
+Input path, one/several-mod scope, and dry-run state are shared across profiles. For several mods,
+choose a parent folder and CAO includes the checked direct child folders. The selected profile keeps
+reusable operation and file-rule settings; changing profiles does not replace the input path or scope.
 
 CAO shows two different previews:
 
 - **File preview:** counts supported files and examples, and explains the first matching file rule.
 - **Processing preview:** lists planned processing actions and side effects without changing files.
 
-Review the input folders, game, operations, and side effects before confirming the run. Creating a
-BSA may delete loose files that were successfully packed when that option is enabled. Extracting a
-BSA keeps existing loose files rather than overwriting them, and removes each source archive after
-successful extraction. Profiles save reusable operation settings and file rules; the current job's
-input folder and scope are selected separately.
+Use **Preview** to inspect planned operations without writing files. The shared **Dry run** setting
+also makes **Run** report planned work without changing files. **Run** shows a final review of the task,
+selected folders, settings, and side effects before starting. The separate preview/progress window can
+be reopened from the main window while a job is busy; **Stop run** asks CAO to finish the current file
+or archive safely, then reports partial results.
+
+The Customize BSA settings include a per-profile maximum archive size in MiB. Zero uses the selected
+game's default. Archives are verified before loose source files are removed or override markers are
+created; rejected archives are reported in the run results and their loose sources are preserved.
+Quick Create BSAs preserves loose files by default. If removal is enabled, CAO asks for confirmation.
+Extraction keeps existing loose files rather than overwriting them and removes each source archive
+only after successful extraction.
 
 ## Command-line guide
 
@@ -34,12 +45,15 @@ Cathedral_Assets_Optimizer --cli SSE
 Cathedral_Assets_Optimizer --cli SSE "/mods/Mod A" "/mods/Mod B"
 ```
 
-With no directory arguments, CAO uses the profile's saved `input_path` and `optimization_mode`. When
-directories are provided, each is processed independently as a single mod; the profile's input path
-and several-mod mode are ignored.
+With no directory arguments, CAO uses the shared `run_context` input path and scope. When directories
+are provided, each is processed independently as a single mod; the shared input path and several-mod
+scope are ignored. Legacy `input_path`, `optimization_mode`, and `dry_run` fields remain in the active
+profile as a compatibility mirror for older CAO versions.
 
 Named profiles are read from `settings.json` under the platform configuration directory. Existing
-settings files from earlier CAO versions are accepted; their unused GUI fields are ignored.
+settings without `run_context` migrate the selected profile's legacy input path, scope, and dry-run
+values on read. The new shared context is written at settings level and mirrored into the active
+profile when saved, preserving a rollback path.
 
 ## Run a JSON profile
 
@@ -50,23 +64,24 @@ Cathedral_Assets_Optimizer --cli --json profile.json
 Cathedral_Assets_Optimizer --cli --json profile.json "/mods/My Mod"
 ```
 
-The profile uses CAO's existing JSON format. It includes fields such as `target_game`, `input_path`,
-`dry_run`, `bsa_operation`, `base_per_file_settings_`, and `per_file_settings_`. For example, the
-per-file list can select texture, NIF, and HKX operations and pattern matching rules. A JSON profile
-can be edited directly with a text editor. See [patterns](patterns.md) for rule ordering and matching.
+The profile uses CAO's existing JSON format. It includes fields such as `target_game`, `bsa_operation`,
+`bsa_max_size_mb`, `base_per_file_settings_`, and `per_file_settings_`. Legacy `input_path`,
+`optimization_mode`, and `dry_run` remain accepted for compatibility. A JSON profile can be edited
+directly with a text editor. See [patterns](patterns.md) for rule ordering and matching.
 
-Use `dry_run: true` to log planned operations without writing optimized assets. Dry runs are previews,
-not backups.
+Use `dry_run: true` in a JSON profile to log planned operations without writing optimized assets. The
+desktop Preview button also performs a read-only preview. Neither is a backup.
 
 ## BSA operations
 
 Set `bsa_operation` in the profile to `"create"` or `"extract"`; use `null` for no archive operation.
-Creation uses the selected game's archive policy and may remove files successfully packed into a BSA
-when `bsa_remove_files` is enabled. Extraction removes each archive after successful extraction and
-does not overwrite existing loose files. Other profile flags control compression, dummy plugins, and
-override markers. Dummy-plugin cleanup uses the existing size-based identification rule; an unrelated
-plugin with the same size as CAO's dummy plugin may also be removed. The processing preview calls out
-dummy-plugin maintenance before a run.
+Creation uses the selected game's archive policy and the profile's `bsa_max_size_mb` override (`0`
+uses the game default). Archives are verified before source files are removed or override markers are
+created. Extraction removes each archive after successful extraction and does not overwrite existing
+loose files. Other profile flags control compression, dummy plugins, and override markers.
+Dummy-plugin cleanup uses the existing size-based identification rule; an unrelated plugin with the
+same size as CAO's dummy plugin may also be removed. The processing preview calls out dummy-plugin
+maintenance before a run.
 
 ## Logs and converter files
 
