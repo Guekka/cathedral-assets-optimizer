@@ -1,0 +1,176 @@
+import { Button, CheckBox, ComboBox, LineEdit, Palette, ScrollView, SpinBox } from "std-widgets.slint";
+
+export global CAOTheme {
+    in-out property <bool> dark: true;
+    public function apply() {
+        Palette.color-scheme = dark ? ColorScheme.dark : ColorScheme.light;
+    }
+    changed dark => {
+        apply();
+    }
+}
+
+export struct ModFolderChoice {
+    path: string,
+    name: string,
+    selected: bool,
+}
+
+export struct RuleListEntry {
+    key: string,
+    label: string,
+    count: string,
+}
+
+export component NavigationTab inherits Button {
+    in property <string> label;
+    in property <bool> selected: false;
+    text: label;
+    primary: selected;
+    horizontal-stretch: 1;
+    min-height: 34px;
+}
+
+export component ResizeControls inherits Rectangle {
+    in-out property <string> mode: "No resize";
+    in-out property <int> ratio: 2;
+    in-out property <int> width-value: 2048;
+    in-out property <int> height-value: 2048;
+    in-out property <bool> minimum-enabled: false;
+    in-out property <int> min-size-width: 4;
+    in-out property <int> min-size-height: 4;
+    in property <bool> enabled: true;
+    in property <color> primary-text-color: #edf1f5;
+    in property <color> secondary-text-color: #aab6c4;
+    callback changed();
+
+    property <[string]> modes: ["No resize", "By ratio", "By fixed size"];
+    background: transparent;
+
+    VerticalLayout {
+        spacing: 8px;
+        alignment: start;
+        HorizontalLayout {
+            spacing: 8px;
+            Text { text: "Resize"; color: root.primary-text-color; vertical-alignment: center; width: 110px; }
+            ComboBox {
+                model: root.modes;
+                current-value <=> root.mode;
+                height: 32px;
+                enabled: root.enabled;
+                horizontal-stretch: 1;
+                selected(_) => { root.changed(); }
+            }
+        }
+        if root.mode == "By ratio": HorizontalLayout {
+            spacing: 8px;
+            Text { text: "Ratio"; color: root.secondary-text-color; vertical-alignment: center; width: 110px; }
+            SpinBox { value <=> root.ratio; minimum: 2; maximum: 255; step-size: 1; height: 32px; enabled: root.enabled; edited => { root.changed(); } }
+            CheckBox { text: "Minimum size"; checked <=> root.minimum-enabled; enabled: root.enabled; toggled => { root.changed(); } }
+            if root.minimum-enabled: Text { text: "Width × height"; color: root.secondary-text-color; vertical-alignment: center; }
+            if root.minimum-enabled: SpinBox { value <=> root.min-size-width; minimum: 4; maximum: 8192; step-size: 1; height: 32px; enabled: root.enabled; edited => { root.changed(); } }
+            if root.minimum-enabled: SpinBox { value <=> root.min-size-height; minimum: 4; maximum: 8192; step-size: 1; height: 32px; enabled: root.enabled; edited => { root.changed(); } }
+        }
+        if root.mode == "By fixed size": HorizontalLayout {
+            spacing: 8px;
+            Text { text: "Width × height"; color: root.secondary-text-color; vertical-alignment: center; width: 110px; }
+            SpinBox { value <=> root.width-value; minimum: 2; maximum: 8192; step-size: 1; height: 32px; enabled: root.enabled; edited => { root.changed(); } }
+            SpinBox { value <=> root.height-value; minimum: 2; maximum: 8192; step-size: 1; height: 32px; enabled: root.enabled; edited => { root.changed(); } }
+        }
+    }
+}
+
+export component RunContextControls inherits Rectangle {
+    horizontal-stretch: 1;
+    vertical-stretch: 0;
+    height: root.several-mods ? 176px : 72px;
+    in-out property <string> input-folder: "";
+    in-out property <string> scope-mode: "One mod";
+    in-out property <bool> several-mods: false;
+    in-out property <[ModFolderChoice]> mod-folder-options: [];
+    in-out property <string> included-mods-summary: "Choose an input folder first.";
+    in-out property <bool> busy: false;
+    in property <color> primary-text-color: #edf1f5;
+    in property <color> secondary-text-color: #aab6c4;
+    in property <color> panel-color: #19232f;
+    in property <color> cao-border-color: #344252;
+    property <[string]> scope-modes: ["One mod", "Several mods"];
+
+    callback choose-folder();
+    callback preview-job();
+    callback run-job();
+    callback show-workflow();
+    callback scope-mode-changed(string);
+    callback scope-changed(bool);
+    callback mod-folder-toggled(string);
+    callback configuration-changed();
+
+    background: transparent;
+    VerticalLayout {
+        spacing: 8px;
+        alignment: start;
+
+        HorizontalLayout {
+            height: 32px;
+            vertical-stretch: 0;
+            spacing: 8px;
+            Text { text: "Input folder"; color: root.primary-text-color; width: 72px; vertical-alignment: center; }
+            LineEdit {
+                text <=> root.input-folder;
+                horizontal-stretch: 1;
+                placeholder-text: "Choose a mod folder or parent folder…";
+                enabled: !root.busy;
+                accepted(_) => { root.scope-changed(root.several-mods); root.configuration-changed(); }
+            }
+            Button { text: "Browse…"; enabled: !root.busy; clicked => { root.choose-folder(); } }
+        }
+
+        HorizontalLayout {
+            height: 32px;
+            vertical-stretch: 0;
+            spacing: 8px;
+            Text { text: "Scope"; color: root.primary-text-color; width: 72px; vertical-alignment: center; }
+            ComboBox {
+                model: root.scope-modes;
+                current-value <=> root.scope-mode;
+                width: 170px;
+                height: 32px;
+                enabled: !root.busy;
+                selected(value) => { root.scope-mode-changed(value); root.configuration-changed(); }
+            }
+            Text { text: root.included-mods-summary; color: root.secondary-text-color; vertical-alignment: center; horizontal-stretch: 1; wrap: word-wrap; }
+            Button { text: "Preview"; enabled: !root.busy; clicked => { root.preview-job(); } }
+            Button {
+                text: root.busy ? "Workflow…" : "Run";
+                clicked => {
+                    if root.busy { root.show-workflow(); }
+                    else { root.run-job(); }
+                }
+            }
+        }
+
+        if root.several-mods: Rectangle {
+            height: 92px;
+            vertical-stretch: 0;
+            border-radius: 8px;
+            border-width: 1px;
+            border-color: root.cao-border-color;
+            background: root.panel-color;
+            ScrollView {
+                horizontal-stretch: 1;
+                height: parent.height;
+                VerticalLayout {
+                    padding: 8px;
+                    spacing: 2px;
+                    alignment: start;
+                    for folder in root.mod-folder-options: CheckBox {
+                        text: folder.name;
+                        checked: folder.selected;
+                        enabled: !root.busy;
+                        toggled => { root.mod-folder-toggled(folder.path); root.configuration-changed(); }
+                    }
+                }
+            }
+        }
+    }
+}

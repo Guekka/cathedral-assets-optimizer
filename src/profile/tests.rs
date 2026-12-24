@@ -5,15 +5,23 @@ use std::{
 
 use serde_json::{Value, json};
 
+use super::operations::{
+    apply_profile_operations, operations_from_profile, quick_task_operations, resize_options,
+    resize_variant,
+};
+use super::rules::{
+    add_rule_to_profile, add_rule_to_profile_with_source, delete_rule_from_profile,
+    move_rule_in_profile, update_rule_in_profile,
+};
+use super::settings::{
+    APP_NAME, application_directory, default_settings, load_profile_file, settings_from_file,
+    write_settings_file,
+};
 use super::{
-    APP_NAME, ArchiveJobOperation, AssetOperation, BsaOperation, FilePatternKind, FileRule, Game,
-    GuiMode, GuiTheme, JobOperations, OptimizationMode, Pattern, Profile, QuickTask, ResizeVariant,
-    RuleMove, RunContext, TextureResizeOptions, Workspace, add_rule_to_profile,
-    add_rule_to_profile_with_source, application_directory, apply_profile_operations,
-    default_runtime_profile, default_settings, delete_rule_from_profile, load_profile_file,
-    make_file_rule, move_rule_in_profile, operations_from_profile, quick_task_operations,
-    resize_options, resize_variant, runtime_profile_from_file, settings_from_file,
-    update_rule_in_profile, write_settings_file,
+    ArchiveJobOperation, AssetOperation, BsaOperation, FilePatternKind, FileRule, Game, GuiMode,
+    GuiTheme, JobOperations, OptimizationMode, Pattern, Profile, QuickTask, ResizeVariant,
+    RuleMove, RunContext, TextureResizeOptions, Workspace, default_runtime_profile, make_file_rule,
+    runtime_profile_from_file,
 };
 
 #[test]

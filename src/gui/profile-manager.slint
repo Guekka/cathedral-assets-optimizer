@@ -1,0 +1,82 @@
+import { Button, ComboBox, LineEdit } from "std-widgets.slint";
+import { CAOTheme } from "shared.slint";
+
+export component ProfileManagerWindow inherits Window {
+    title: "Cathedral Assets Optimizer — Profiles";
+    background: root.window-color;
+    preferred-width: 620px;
+    preferred-height: 270px;
+    min-width: 520px;
+    min-height: 240px;
+
+    in-out property <bool> dark-theme: true;
+    in-out property <bool> busy: false;
+    in-out property <string> current-profile: "FNV";
+    in-out property <string> profile-save-name: "FNV";
+    in-out property <string> target-game: "Fallout: New Vegas";
+    property <[string]> games: ["Morrowind", "Oblivion", "Fallout: New Vegas", "Skyrim LE", "Skyrim SE", "Fallout 4", "Starfield", "Custom"];
+    property <color> window-color: dark-theme ? #10161f : #eef1f4;
+    property <color> panel-color: dark-theme ? #19232f : #ffffff;
+    property <color> border-color: dark-theme ? #344252 : #cbd3dc;
+    property <color> primary-text-color: dark-theme ? #edf1f5 : #1c2733;
+    property <color> secondary-text-color: dark-theme ? #aab6c4 : #536273;
+
+    callback target-changed(string);
+    callback save-profile();
+    callback delete-profile();
+    callback import-profile();
+    callback export-profile();
+    callback close-window();
+
+    VerticalLayout {
+            padding: 14px;
+            spacing: 10px;
+            alignment: start;
+
+            HorizontalLayout {
+                height: 28px;
+                vertical-stretch: 0;
+                spacing: 8px;
+                Text { text: "Profile manager"; color: root.primary-text-color; font-size: 19px; font-weight: 700; }
+                Rectangle { horizontal-stretch: 1; background: transparent; }
+                Text { text: "Current: " + root.current-profile; color: root.secondary-text-color; vertical-alignment: center; }
+            }
+            HorizontalLayout {
+                height: 32px;
+                vertical-stretch: 0;
+                spacing: 8px;
+                Text { text: "Corresponding game"; color: root.primary-text-color; width: 140px; vertical-alignment: center; }
+                ComboBox {
+                    model: root.games;
+                    current-value <=> root.target-game;
+                    horizontal-stretch: 1;
+                    height: 32px;
+                    enabled: !root.busy;
+                    selected(value) => { root.target-changed(value); }
+                }
+            }
+            HorizontalLayout {
+                height: 32px;
+                vertical-stretch: 0;
+                spacing: 8px;
+                Text { text: "Profile name"; color: root.primary-text-color; width: 140px; vertical-alignment: center; }
+                LineEdit { text <=> root.profile-save-name; placeholder-text: "Name for the saved profile"; horizontal-stretch: 1; height: 32px; enabled: !root.busy; }
+            }
+            Text {
+                text: "Save / New updates the selected profile or creates a copy. Import and export use CAO profile JSON files.";
+                color: root.secondary-text-color;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                height: 36px;
+                vertical-stretch: 0;
+                spacing: 8px;
+                Rectangle { horizontal-stretch: 1; background: transparent; }
+                Button { text: "Save / New"; enabled: !root.busy; clicked => { root.save-profile(); } }
+                Button { text: "Delete"; enabled: !root.busy; clicked => { root.delete-profile(); } }
+                Button { text: "Import…"; enabled: !root.busy; clicked => { root.import-profile(); } }
+                Button { text: "Export…"; enabled: !root.busy; clicked => { root.export-profile(); } }
+                Button { text: "Close"; clicked => { root.close-window(); } }
+            }
+        }
+}

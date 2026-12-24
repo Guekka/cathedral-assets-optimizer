@@ -1,0 +1,142 @@
+import { Button, ScrollView } from "std-widgets.slint";
+import { CAOTheme } from "shared.slint";
+
+export component WorkflowWindow inherits Window {
+    title: "Cathedral Assets Optimizer — Preview and Progress";
+    background: root.window-color;
+    preferred-width: 900px;
+    preferred-height: 650px;
+    min-width: 720px;
+    min-height: 500px;
+
+    in-out property <bool> dark-theme: true;
+    in-out property <bool> busy: false;
+    in-out property <bool> in-run: false;
+    in-out property <float> progress-fraction: 0.0;
+    in-out property <string> preview-summary: "Choose an input folder to preview file handling.";
+    in-out property <string> preview-details: "File and processing previews are read-only and are not backups.";
+    in-out property <string> processing-summary: "Run a preview to see planned actions.";
+    in-out property <string> run-context-summary: "";
+    in-out property <string> selected-rule-summary: "Select an example to see which rule wins.";
+    in-out property <[string]> example-paths: [];
+    in-out property <string> rule-impact-summary: "Choose an input folder to preview rule impact.";
+    in-out property <string> impact-summary: "No destructive effects selected.";
+    in-out property <string> status-message: "Ready";
+    property <color> window-color: dark-theme ? #10161f : #eef1f4;
+    property <color> panel-color: dark-theme ? #19232f : #ffffff;
+    property <color> border-color: dark-theme ? #344252 : #cbd3dc;
+    property <color> primary-text-color: dark-theme ? #edf1f5 : #1c2733;
+    property <color> secondary-text-color: dark-theme ? #aab6c4 : #536273;
+    property <color> accent-color: #d99a45;
+
+    callback example-selected(string);
+    callback close-window();
+    callback cancel-run();
+
+    VerticalLayout {
+            padding: 12px;
+            spacing: 8px;
+
+            HorizontalLayout {
+                height: 32px;
+                vertical-stretch: 0;
+                spacing: 8px;
+                Text { text: root.in-run ? "CAO is processing" : root.busy ? "Building preview" : "Preview and results"; color: root.primary-text-color; font-size: 19px; font-weight: 700; }
+                Rectangle { horizontal-stretch: 1; background: transparent; }
+                Text { text: root.status-message; color: root.secondary-text-color; vertical-alignment: center; }
+            }
+
+            HorizontalLayout {
+                vertical-stretch: 1;
+                spacing: 8px;
+                Rectangle {
+                    horizontal-stretch: 1;
+                    border-radius: 6px;
+                    border-width: 1px;
+                    border-color: root.border-color;
+                    background: root.panel-color;
+                    VerticalLayout {
+                        padding: 10px;
+                        spacing: 6px;
+                        alignment: start;
+                        Text { text: "File preview"; color: root.primary-text-color; font-weight: 700; }
+                        Text { text: root.preview-summary; color: root.secondary-text-color; wrap: word-wrap; }
+                        Rectangle {
+                            vertical-stretch: 1;
+                            background: root.window-color;
+                            border-radius: 4px;
+                            ScrollView {
+                                horizontal-stretch: 1;
+                                height: parent.height;
+                                VerticalLayout {
+                                    padding: 4px;
+                                    spacing: 2px;
+                                    alignment: start;
+                                    for path in root.example-paths: Button {
+                                        text: path;
+                                        clicked => { root.example-selected(path); }
+                                    }
+                                    if root.example-paths.length == 0: Text {
+                                        text: root.preview-details;
+                                        color: root.secondary-text-color;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                            }
+                        }
+                        Text { text: root.selected-rule-summary; color: root.accent-color; wrap: word-wrap; }
+                    }
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                    border-radius: 6px;
+                    border-width: 1px;
+                    border-color: root.border-color;
+                    background: root.panel-color;
+                    VerticalLayout {
+                        padding: 10px;
+                        spacing: 6px;
+                        alignment: start;
+                        if root.run-context-summary != "": Text {
+                            text: root.run-context-summary;
+                            color: root.secondary-text-color;
+                            wrap: word-wrap;
+                        }
+                        Text { text: "Processing plan and results"; color: root.primary-text-color; font-weight: 700; }
+                        ScrollView {
+                            horizontal-stretch: 1;
+                            vertical-stretch: 1;
+                            Rectangle {
+                                background: transparent;
+                                Text { text: root.processing-summary; color: root.secondary-text-color; wrap: word-wrap; }
+                            }
+                        }
+                        Text { text: root.rule-impact-summary; color: root.secondary-text-color; wrap: word-wrap; }
+                    }
+                }
+            }
+
+            Rectangle {
+                height: 6px;
+                border-radius: 3px;
+                background: root.border-color;
+                Rectangle {
+                    width: root.progress-fraction * parent.width;
+                    height: parent.height;
+                    border-radius: 3px;
+                    background: root.accent-color;
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Text { text: root.status-message; color: root.secondary-text-color; vertical-alignment: center; horizontal-stretch: 1; }
+                Button {
+                    text: root.in-run ? "Stop run" : "Close";
+                    clicked => {
+                        if root.in-run { root.cancel-run(); }
+                        else { root.close-window(); }
+                    }
+                }
+            }
+        }
+}
