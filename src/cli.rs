@@ -21,6 +21,7 @@ pub(super) enum CliError {
     MissingProfileName,
     MissingJsonPath,
     Profile(String),
+    Run(String),
     EmptyModPath,
 }
 
@@ -37,7 +38,7 @@ impl fmt::Display for CliError {
             Self::MissingJsonPath => {
                 formatter.write_str("Profile JSON path is required when using --json")
             }
-            Self::Profile(error) => formatter.write_str(error),
+            Self::Profile(error) | Self::Run(error) => formatter.write_str(error),
             Self::EmptyModPath => formatter.write_str("Mod paths cannot be empty"),
         }
     }
@@ -103,27 +104,46 @@ pub(super) fn run(command: &CliCommand) -> Result<(), CliError> {
                     .to_owned(),
             ));
         }
-        run_one(input_path, profile);
-        return Ok(());
+        return run_one(input_path, profile).map_err(CliError::Run);
     }
 
     run_for_mod_paths(&command.mod_paths, profile)
 }
 
-fn run_one(input_path: PathBuf, profile: RuntimeProfile) {
-    if let Err(error) = manager::run(input_path, profile) {
-        manager::report_error(&error);
-    }
+fn run_one(input_path: PathBuf, profile: RuntimeProfile) -> Result<(), String> {
+    manager::run(input_path, profile).inspect_err(|error| manager::report_error(error))
 }
 
 fn run_for_mod_paths(mod_paths: &[PathBuf], profile: RuntimeProfile) -> Result<(), CliError> {
+    let mut failures = Vec::new();
     for mod_path in mod_paths {
         if mod_path.as_os_str().is_empty() {
             return Err(CliError::EmptyModPath);
         }
         let mut single_mod_profile = profile.clone();
         single_mod_profile.optimization_mode = profile::OptimizationMode::SingleMod;
-        run_one(mod_path.clone(), single_mod_profile);
+        if let Err(error) = run_one(mod_path.clone(), single_mod_profile) {
+            failures.push(error);
+        }
     }
-    Ok(())
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(CliError::Run(format!(
+            "{} mod run(s) failed:\n{}",
+            failures.len(),
+            failures.join("\n")
+        )))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn processing_failures_are_returned_to_the_cli() {
+        let profile = crate::profile::default_runtime_profile().unwrap();
+        let missing =
+            std::env::temp_dir().join(format!("cao-missing-input-{}", std::process::id()));
+        assert!(super::run_one(missing, profile).is_err());
+    }
 }

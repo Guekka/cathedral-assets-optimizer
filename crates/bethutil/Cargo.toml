@@ -6,7 +6,7 @@ rust-version = "1.88"
 license = "GPL-3.0-only"
 
 [dependencies]
-ba2 = { git = "https://github.com/Guekka/bsa-rs", branch = "fix/lz4-destination-and-dds" }
+ba2 = { git = "https://github.com/Guekka/bsa-rs", rev = "8a1fb8f260d4c9046aa4eef6367b9295a8084e6b" }
 color-eyre = "0.6"
 dds = { version = "0.2.0", default-features = false }
 fast_image_resize = { version = "5.5", features = ["rayon"] }
@@ -15,6 +15,10 @@ nifly = "0.2.0"
 num-traits = "0.2"
 rayon = "1.12"
 texture-compressor = { version = "0.2.4", features = ["parallel"] }
+
+[dev-dependencies]
+fs2 = "0.4"
+sevenz-rust2 = { version = "0.20", default-features = false, features = ["util"] }
 
 [lints.clippy]
 all = { level = "warn", priority = -1 }

@@ -1,9 +1,6 @@
-use std::{
-    fs,
-    sync::atomic::{AtomicUsize, Ordering},
-};
+use std::fs;
 
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use super::operations::{
     apply_profile_operations, quick_task_operations, resize_options, resize_variant,
@@ -14,22 +11,14 @@ use super::rules::{
 };
 use super::settings::{
     APP_NAME, application_directory, default_settings, load_profile_file, settings_from_file,
-    write_settings_file,
+    settings_from_file_checked, write_settings_file,
 };
 use super::{
-    ArchiveJobOperation, AssetOperation, BsaOperation, FilePatternKind, FileRule, Game, GuiMode,
-    GuiTheme, JobOperations, OptimizationMode, Pattern, Profile, QuickTask, RuleMove, RunContext,
-    TextureResizeOptions, Workspace, make_file_rule, runtime_profile_from_file,
+    ArchiveJobOperation, AssetOperation, FilePatternKind, FileRule, Game, GuiTheme, JobOperations,
+    OptimizationLevel, OptimizationMode, Pattern, Profile, ProfileFile, QuickTask, ResizeVariant,
+    RuleMove, RunContext, SCHEMA_VERSION, TextureResizeOptions, Workspace, make_file_rule,
+    runtime_profile_from_file,
 };
-
-fn temp_file(name: &str) -> std::path::PathBuf {
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    std::env::temp_dir().join(format!(
-        "cao-rust-{name}-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ))
-}
 
 #[test]
 fn built_in_profiles_keep_game_specific_defaults_and_rule_order() {
@@ -53,8 +42,17 @@ fn built_in_profiles_keep_game_specific_defaults_and_rule_order() {
         profile.per_file_settings[0].pattern.pattern,
         "textures/landscape/lod/*.dds"
     );
-    assert_eq!(profile.per_file_settings[1].pattern.pattern_type, 1);
-    assert_eq!(profile.per_file_settings[3].tex.resize.index, 2);
+    assert_eq!(
+        profile.per_file_settings[1].pattern.pattern_type,
+        FilePatternKind::RegularExpression
+    );
+    assert!(matches!(
+        profile.per_file_settings[3].tex.resize,
+        ResizeVariant::Target {
+            width: 2048,
+            height: 2048
+        }
+    ));
 
     for (game, compress) in [
         (Game::Tes3, false),
@@ -71,49 +69,44 @@ fn built_in_profiles_keep_game_specific_defaults_and_rule_order() {
 }
 
 #[test]
-fn legacy_settings_migrate_and_round_trip_shared_context() {
-    let path = temp_file("settings.json");
-    let mut legacy: Value = serde_json::to_value(default_settings()).unwrap();
-    legacy.as_object_mut().unwrap().remove("run_context");
-    legacy["profiles_"][0][1]["input_path"] = json!("legacy-folder");
-    legacy["profiles_"][0][1]["optimization_mode"] = json!("SeveralMods");
-    legacy["gui"] = json!({
-        "gui_theme": "Dark", "remember_gui_mode": false, "gui_mode": "QuickOptimize",
-        "first_run": true, "selected_pattern": "*"
-    });
-    fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+fn canonical_settings_round_trip_shared_context() {
+    let temporary = tempfile::tempdir().unwrap();
+    let path = temporary.path().join("settings.json");
+    let mut settings = default_settings();
+    settings.run_context = RunContext {
+        input_path: "shared-folder".into(),
+        optimization_mode: OptimizationMode::SeveralMods,
+        dry_run: true,
+    };
+    settings.gui.workspace = Workspace::Customize;
+    settings.gui.quick_target_game = Game::Sle;
+    write_settings_file(&path, &settings).unwrap();
 
-    let mut loaded = settings_from_file(&path);
-    assert_eq!(loaded.gui.gui_mode, GuiMode::QuickOptimize);
+    let loaded = settings_from_file(&path);
     assert_eq!(loaded.gui.gui_theme, GuiTheme::Dark);
-    assert_eq!(loaded.workspace(), Workspace::QuickTasks);
-    assert_eq!(loaded.quick_target_game(), Game::Sse);
-    assert_eq!(loaded.run_context().input_path, "legacy-folder");
+    assert_eq!(loaded.gui.workspace, Workspace::Customize);
+    assert_eq!(loaded.gui.quick_target_game, Game::Sle);
+    assert_eq!(loaded.run_context.input_path, "shared-folder");
     assert_eq!(
-        loaded.run_context().optimization_mode,
+        loaded.run_context.optimization_mode,
         OptimizationMode::SeveralMods
     );
-
-    loaded.run_context = Some(RunContext {
-        input_path: "shared-folder".into(),
-        optimization_mode: OptimizationMode::SingleMod,
-        dry_run: false,
-    });
-    loaded.gui.workspace = Some(Workspace::Customize);
-    loaded.gui.quick_target_game = Some(Game::Sle);
-    write_settings_file(&path, &loaded).unwrap();
+    assert!(loaded.run_context.dry_run);
     let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     assert_eq!(saved["run_context"]["input_path"], "shared-folder");
-    assert_eq!(saved["gui"]["workspace"], "Customize");
-    assert_eq!(saved["profiles_"][0][1]["input_path"], "shared-folder");
+    assert!(saved["profiles"][0][1].get("input_path").is_none());
+    assert_eq!(saved["gui"]["workspace"], "customize");
+    let mut unknown = saved;
+    unknown["unexpected"] = serde_json::json!(true);
+    fs::write(&path, serde_json::to_vec(&unknown).unwrap()).unwrap();
+    assert!(settings_from_file_checked(&path).is_err());
 
     fs::write(&path, b"{").unwrap();
     assert_eq!(settings_from_file(&path).profiles_[0].0, "FNV");
-    fs::remove_file(path).unwrap();
 }
 
 #[test]
-fn rule_edits_preserve_order_settings_and_legacy_types() {
+fn rule_edits_preserve_order_and_settings() {
     let mut profile = Profile::for_game(Game::Sse);
     let broad = FileRule {
         pattern: "*.dds".into(),
@@ -146,7 +139,13 @@ fn rule_edits_preserve_order_settings_and_legacy_types() {
         ..FileRule::default()
     };
     update_rule_in_profile(&mut profile, &broad, renamed.clone()).unwrap();
-    assert_eq!(profile.per_file_settings[1].tex.resize.index, 2);
+    assert!(matches!(
+        profile.per_file_settings[1].tex.resize,
+        ResizeVariant::Target {
+            width: 1024,
+            height: 512
+        }
+    ));
     assert!(resize_options(&profile.per_file_settings[1].tex.resize).is_ok());
     delete_rule_from_profile(&mut profile, &narrow).unwrap();
     assert_eq!(profile.per_file_settings[0].pattern.pattern, "*.renamed");
@@ -155,10 +154,8 @@ fn rule_edits_preserve_order_settings_and_legacy_types() {
     let round_trip: Pattern =
         serde_json::from_value(serde_json::to_value(&stored).unwrap()).unwrap();
     assert_eq!(round_trip.pattern, stored.pattern);
-    let legacy: Pattern = serde_json::from_value(json!({"pattern": "*.dds", "type": 0})).unwrap();
-    assert_eq!(legacy.pattern_type, 0);
     profile.base_per_file_settings.pattern.pattern = "[".into();
-    profile.base_per_file_settings.pattern.pattern_type = 1;
+    profile.base_per_file_settings.pattern.pattern_type = FilePatternKind::RegularExpression;
     assert!(profile.validate().is_err());
 }
 
@@ -170,7 +167,7 @@ fn operation_overlay_preserves_exceptions_and_recreates_typed_runtime() {
         .iter()
         .find(|rule| rule.pattern.pattern == r"textures/interface/.*\.dds")
         .unwrap();
-    assert_eq!(interface.tex_optimize, 0);
+    assert_eq!(interface.tex_optimize, OptimizationLevel::Disabled);
 
     let operations = JobOperations {
         assets: [AssetOperation::Textures].into_iter().collect(),
@@ -190,9 +187,21 @@ fn operation_overlay_preserves_exceptions_and_recreates_typed_runtime() {
     };
     apply_profile_operations(&mut profile, Game::Fo4, &operations).unwrap();
     assert_eq!(profile.target_game, Game::Fo4);
-    assert_eq!(profile.bsa_operation, Some(BsaOperation::Create));
-    assert_eq!(profile.base_per_file_settings.tex_optimize, 2);
-    let runtime = profile.into_runtime().unwrap();
+    assert!(
+        std::iter::once(&profile.base_per_file_settings)
+            .chain(profile.per_file_settings.iter())
+            .all(|settings| settings.tex.game == Game::Fo4
+                && settings.nif.target_game == Game::Fo4
+                && settings.hkx_target == Game::Fo4)
+    );
+    assert_eq!(profile.bsa_operation, ArchiveJobOperation::Create);
+    assert_eq!(
+        profile.base_per_file_settings.tex_optimize,
+        OptimizationLevel::Optimize
+    );
+    let runtime = profile
+        .into_runtime(OptimizationMode::SingleMod, false)
+        .unwrap();
     assert_eq!(runtime.per_file_settings.len(), 8);
     assert_eq!(
         runtime.per_file_settings[0].tex_optimize,
@@ -202,6 +211,38 @@ fn operation_overlay_preserves_exceptions_and_recreates_typed_runtime() {
         runtime.per_file_settings[0].tex.resize,
         bethutil::texture::optimize::ResizeSpec::None
     ));
+}
+
+#[test]
+fn canonical_json_rejects_unknown_fields_bad_schema_and_invalid_resize() {
+    let file = ProfileFile {
+        schema_version: SCHEMA_VERSION,
+        profile: Profile::for_game(Game::Sse),
+        run_context: RunContext::default(),
+    };
+    let mut value = serde_json::to_value(&file).unwrap();
+    value["profile"]["unknown"] = serde_json::json!(true);
+    assert!(serde_json::from_value::<ProfileFile>(value).is_err());
+
+    let file = ProfileFile {
+        schema_version: SCHEMA_VERSION + 1,
+        ..file
+    };
+    let temporary = tempfile::NamedTempFile::new().unwrap();
+    fs::write(temporary.path(), serde_json::to_vec(&file).unwrap()).unwrap();
+    assert!(
+        load_profile_file(temporary.path())
+            .unwrap_err()
+            .contains("schema version")
+    );
+
+    let mut profile = Profile::for_game(Game::Sse);
+    profile.base_per_file_settings.tex.resize = ResizeVariant::Ratio {
+        ratio: 0,
+        min_width: 256,
+        min_height: 256,
+    };
+    assert!(profile.validate().is_err());
 }
 
 #[test]
@@ -217,16 +258,21 @@ fn quick_tasks_and_json_profile_keep_only_their_selected_scope() {
     assert!(create.remove_packed_files);
     assert!(create.make_dummy_plugins);
 
-    let path = temp_file("profile.json");
-    let mut profile = Profile::for_game(Game::Sse);
-    profile.dry_run = true;
-    fs::write(&path, serde_json::to_vec(&profile).unwrap()).unwrap();
-    assert!(load_profile_file(&path).unwrap().dry_run);
+    let temporary = tempfile::tempdir().unwrap();
+    let path = temporary.path().join("profile.json");
+    let file = ProfileFile {
+        schema_version: SCHEMA_VERSION,
+        profile: Profile::for_game(Game::Sse),
+        run_context: RunContext {
+            dry_run: true,
+            ..RunContext::default()
+        },
+    };
+    fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
+    assert!(load_profile_file(&path).unwrap().run_context.dry_run);
     assert!(runtime_profile_from_file(&path).unwrap().1.dry_run);
-    fs::remove_file(path).unwrap();
 
-    let base = temp_file("settings-dir");
-    let directory = application_directory(Some(base.clone()), "config");
-    assert_eq!(directory, base.join(APP_NAME));
-    fs::remove_dir_all(base).unwrap();
+    let settings = tempfile::tempdir().unwrap();
+    let directory = application_directory(Some(settings.path().to_path_buf()), "config");
+    assert_eq!(directory, settings.path().join(APP_NAME));
 }

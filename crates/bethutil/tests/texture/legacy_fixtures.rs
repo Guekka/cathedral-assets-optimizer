@@ -1,3 +1,6 @@
+#[path = "../fixture_support/mod.rs"]
+mod fixture_support;
+
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -12,8 +15,8 @@ use bethutil::{
     texture::mse,
 };
 
-fn fixture_root() -> Option<PathBuf> {
-    std::env::var_os("BETHUTIL_TEX_TEST_DATA_DIR").map(PathBuf::from)
+fn fixture_root(names: &[&str]) -> &'static Path {
+    fixture_support::prepare(names)
 }
 
 fn dds_files(directory: &Path) -> std::io::Result<Vec<PathBuf>> {
@@ -72,10 +75,7 @@ fn assert_expected(
     name: &str,
     mut operation: impl FnMut(&mut Texture, &Path) -> Result<(), TextureError>,
 ) {
-    let Some(fixture_root) = fixture_root() else {
-        eprintln!("fixture checks need BETHUTIL_TEX_TEST_DATA_DIR; skipping {name}");
-        return;
-    };
+    let fixture_root = fixture_root(&[root]);
     let input_root = fixture_root.join(root).join("in");
     let expected_root = fixture_root.join(root).join("expected");
     let inputs = dds_files(&input_root).expect("enumerate input fixtures");
@@ -137,10 +137,7 @@ fn legacy_processing_outputs_remain_compatible() {
         )
     });
 
-    let Some(root) = fixture_root() else {
-        eprintln!("fixture checks need BETHUTIL_TEX_TEST_DATA_DIR; skipping BC1 fixture");
-        return;
-    };
+    let root = fixture_root(&["convert_bc1"]);
     let path = root.join("convert_bc1/in/01.dds");
     let mut texture = Texture::load(path).expect("load BC1 input fixture");
     texture.convert(Format::BC1_UNORM).expect("convert to BC1");
@@ -156,10 +153,7 @@ fn assert_crunch_compression_quality(
     format: Format,
     max_relative_mse: f32,
 ) {
-    let Some(root) = fixture_root() else {
-        eprintln!("fixture checks need BETHUTIL_TEX_TEST_DATA_DIR; skipping {dataset}");
-        return;
-    };
+    let root = fixture_root(&[dataset]);
     let input_path = root.join(dataset).join("in").join(name);
     let input =
         Texture::load(&input_path).unwrap_or_else(|error| panic!("load {dataset} input: {error}"));
@@ -224,10 +218,7 @@ fn rust_resize_and_mipmap_outputs_match_crunch_references() {
 
 #[test]
 fn legacy_optimize_pipeline_output_remains_compatible() {
-    let Some(root) = fixture_root() else {
-        eprintln!("fixture checks need BETHUTIL_TEX_TEST_DATA_DIR; skipping optimize fixtures");
-        return;
-    };
+    let root = fixture_root(&["optimize"]);
     let input_root = root.join("optimize/in");
     let expected_root = root.join("optimize/expected");
     let inputs = dds_files(&input_root).expect("enumerate optimize fixtures");
@@ -283,10 +274,7 @@ fn legacy_optimize_pipeline_output_remains_compatible() {
 
 #[test]
 fn load_save_and_memory_io_match_for_fixture() {
-    let Some(root) = fixture_root() else {
-        eprintln!("fixture checks need BETHUTIL_TEX_TEST_DATA_DIR; skipping memory I/O");
-        return;
-    };
+    let root = fixture_root(&["tex_memory_io"]);
     let input_path = root.join("tex_memory_io/in/tex.dds");
     let raw = fs::read(&input_path).expect("read memory I/O fixture");
     let from_memory = Texture::from_bytes(&raw).expect("load fixture from memory");

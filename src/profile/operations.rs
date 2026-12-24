@@ -1,53 +1,46 @@
 use super::*;
 
-use super::settings::write_settings_file;
+use super::settings::edit_settings;
 use crate::{
     OptimizationLevel, RuntimeMeshSettings, RuntimePerFileSettings, RuntimeProfile,
     RuntimeTextureSettings,
 };
-use serde_json::json;
 
 impl TextureSettings {
     pub(super) fn for_game(game: Game) -> Self {
         Self {
             game,
             compress: game.compress_by_default(),
-            resize: ResizeVariant {
-                index: 0,
-                value: Value::Null,
-            },
+            resize: ResizeVariant::None,
             mipmaps: true,
             landscape_textures: Vec::new(),
         }
     }
 
     pub(super) fn into_runtime(self) -> Result<RuntimeTextureSettings, String> {
-        let resize = match self.resize.index {
-            0 => bethutil::texture::optimize::ResizeSpec::None,
-            1 => {
-                let ratio: ResizeRatio = serde_json::from_value(self.resize.value)
-                    .map_err(|error| format!("invalid texture resize ratio: {error}"))?;
-                bethutil::texture::optimize::ResizeSpec::Ratio(
-                    bethutil::texture::dimension::ResizeRatio {
-                        ratio: ratio.ratio,
-                        min: bethutil::texture::dimension::Dimension {
-                            w: ratio.min.w,
-                            h: ratio.min.h,
-                        },
+        let resize = match self.resize {
+            ResizeVariant::None => bethutil::texture::optimize::ResizeSpec::None,
+            ResizeVariant::Ratio {
+                ratio,
+                min_width,
+                min_height,
+            } => bethutil::texture::optimize::ResizeSpec::Ratio(
+                bethutil::texture::dimension::ResizeRatio {
+                    ratio,
+                    min: bethutil::texture::dimension::Dimension {
+                        w: min_width as usize,
+                        h: min_height as usize,
                     },
-                )
-            }
-            2 => {
-                let size: Dimension = serde_json::from_value(self.resize.value)
-                    .map_err(|error| format!("invalid texture resize dimensions: {error}"))?;
+                },
+            ),
+            ResizeVariant::Target { width, height } => {
                 bethutil::texture::optimize::ResizeSpec::Target(
                     bethutil::texture::dimension::Dimension {
-                        w: size.w,
-                        h: size.h,
+                        w: width as usize,
+                        h: height as usize,
                     },
                 )
             }
-            kind => return Err(format!("unknown texture resize kind: {kind}")),
         };
         Ok(RuntimeTextureSettings {
             game: self.game.into(),
@@ -59,68 +52,45 @@ impl TextureSettings {
     }
 }
 
-#[derive(Deserialize)]
-struct Dimension {
-    w: usize,
-    h: usize,
-}
-
-#[derive(Deserialize)]
-struct ResizeRatio {
-    ratio: u8,
-    min: Dimension,
-}
-
 pub(super) fn resize_options(resize: &ResizeVariant) -> Result<TextureResizeOptions, String> {
-    match resize.index {
-        0 => Ok(TextureResizeOptions::default()),
-        1 => {
-            let ratio: ResizeRatio = serde_json::from_value(resize.value.clone())
-                .map_err(|error| format!("invalid texture resize ratio: {error}"))?;
-            Ok(TextureResizeOptions {
-                mode: 1,
-                ratio: ratio.ratio,
-                min_width: u32::try_from(ratio.min.w)
-                    .map_err(|error| format!("invalid minimum resize width: {error}"))?,
-                min_height: u32::try_from(ratio.min.h)
-                    .map_err(|error| format!("invalid minimum resize height: {error}"))?,
-                ..TextureResizeOptions::default()
-            })
-        }
-        2 => {
-            let dimension: Dimension = serde_json::from_value(resize.value.clone())
-                .map_err(|error| format!("invalid texture resize dimensions: {error}"))?;
-            Ok(TextureResizeOptions {
-                mode: 2,
-                width: u32::try_from(dimension.w)
-                    .map_err(|error| format!("invalid resize width: {error}"))?,
-                height: u32::try_from(dimension.h)
-                    .map_err(|error| format!("invalid resize height: {error}"))?,
-                ..TextureResizeOptions::default()
-            })
-        }
-        kind => Err(format!("unknown texture resize mode: {kind}")),
-    }
+    Ok(match resize {
+        ResizeVariant::None => TextureResizeOptions::default(),
+        ResizeVariant::Ratio {
+            ratio,
+            min_width,
+            min_height,
+        } => TextureResizeOptions {
+            mode: 1,
+            ratio: *ratio,
+            min_width: *min_width,
+            min_height: *min_height,
+            ..TextureResizeOptions::default()
+        },
+        ResizeVariant::Target { width, height } => TextureResizeOptions {
+            mode: 2,
+            width: *width,
+            height: *height,
+            ..TextureResizeOptions::default()
+        },
+    })
 }
 
 pub(super) fn resize_variant(options: TextureResizeOptions) -> Result<ResizeVariant, String> {
-    let value = match options.mode {
-        0 => Value::Null,
-        1 if options.ratio > 0 => json!({
-            "ratio": options.ratio,
-            "min": { "w": options.min_width, "h": options.min_height },
+    match options.mode {
+        0 => Ok(ResizeVariant::None),
+        1 if options.ratio > 0 => Ok(ResizeVariant::Ratio {
+            ratio: options.ratio,
+            min_width: options.min_width,
+            min_height: options.min_height,
         }),
-        1 => return Err("resize ratio must be greater than zero".to_owned()),
-        2 if options.width > 0 && options.height > 0 => {
-            json!({ "w": options.width, "h": options.height })
-        }
-        2 => return Err("fixed resize width and height must be greater than zero".to_owned()),
-        mode => return Err(format!("unknown texture resize mode: {mode}")),
-    };
-    Ok(ResizeVariant {
-        index: options.mode,
-        value,
-    })
+        1 => Err("resize ratio must be greater than zero".to_owned()),
+        2 if options.width > 0 && options.height > 0 => Ok(ResizeVariant::Target {
+            width: options.width,
+            height: options.height,
+        }),
+        2 => Err("fixed resize width and height must be greater than zero".to_owned()),
+        mode => Err(format!("unknown texture resize mode: {mode}")),
+    }
 }
 
 impl NifSettings {
@@ -138,28 +108,23 @@ impl PerFileSettings {
     pub(super) fn for_game(game: Game) -> Self {
         Self {
             pack: true,
-            tex_optimize: 2,
+            tex_optimize: OptimizationLevel::Optimize,
             tex: TextureSettings::for_game(game),
-            nif_optimize: 2,
+            nif_optimize: OptimizationLevel::Optimize,
             nif: NifSettings {
                 target_game: game,
                 rename_referenced_textures: true,
                 optimize: false,
                 headpart_meshes: Vec::new(),
             },
-            hkx_optimize: 2,
+            hkx_optimize: OptimizationLevel::Optimize,
             hkx_target: game,
             pattern: Pattern::wildcard("*"),
         }
     }
 
     pub(super) fn into_runtime(self) -> Result<RuntimePerFileSettings, String> {
-        let pattern_type = match self.pattern.pattern_type {
-            0 => FilePatternKind::Glob,
-            1 => FilePatternKind::RegularExpression,
-            2 => FilePatternKind::FolderAndExtension,
-            kind => return Err(format!("unknown file pattern type: {kind}")),
-        };
+        let pattern_type = self.pattern.pattern_type;
         let (simple_folder, simple_extension) =
             if pattern_type == FilePatternKind::FolderAndExtension {
                 let folder =
@@ -190,11 +155,11 @@ impl PerFileSettings {
             rule_name: self.pattern.name,
             simple_folder,
             simple_extension,
-            tex_optimize: OptimizationLevel::try_from(self.tex_optimize)?,
+            tex_optimize: self.tex_optimize,
             tex: self.tex.into_runtime()?,
-            nif_optimize: OptimizationLevel::try_from(self.nif_optimize)?,
+            nif_optimize: self.nif_optimize,
             nif: self.nif.into_runtime(),
-            hkx_optimize: OptimizationLevel::try_from(self.hkx_optimize)?,
+            hkx_optimize: self.hkx_optimize,
             hkx_target: self.hkx_target.into(),
         })
     }
@@ -203,18 +168,13 @@ impl PerFileSettings {
 impl Profile {
     pub(super) fn for_game(game: Game) -> Self {
         let mut profile = Self {
-            bsa_operation: None,
+            bsa_operation: ArchiveJobOperation::None,
             bsa_make_dummy_plugins: true,
             bsa_remove_files: true,
             bsa_allow_compression: true,
             bsa_make_overrides: false,
             bsa_max_size_mb: 0,
-            dry_run: false,
-            gpu_index: 0,
-            optimization_mode: OptimizationMode::SingleMod,
             target_game: game,
-            input_path: String::new(),
-            mods_blacklist: Vec::new(),
             base_per_file_settings: PerFileSettings::for_game(game),
             per_file_settings: Vec::new(),
         };
@@ -226,31 +186,31 @@ impl Profile {
 
             let mut lod_atlases = PerFileSettings::for_game(game);
             lod_atlases.pattern = Pattern::wildcard("textures/landscape/lod/*.dds");
-            lod_atlases.tex_optimize = 0;
+            lod_atlases.tex_optimize = OptimizationLevel::Disabled;
 
             let mut lod_textures = PerFileSettings::for_game(game);
             lod_textures.pattern = Pattern::regex(r".*lod(_[nsdgpe])?\.dds");
-            lod_textures.tex_optimize = 0;
+            lod_textures.tex_optimize = OptimizationLevel::Disabled;
 
             let mut ui_textures = PerFileSettings::for_game(game);
             ui_textures.pattern = Pattern::regex(r"textures/interface/.*\.dds");
-            ui_textures.tex_optimize = 0;
+            ui_textures.tex_optimize = OptimizationLevel::Disabled;
 
             let mut dds = PerFileSettings::for_game(game);
             dds.pattern = Pattern::wildcard("*.dds");
             dds.tex.compress = true;
-            dds.tex.resize = ResizeVariant {
-                index: 2,
-                value: json!({"w": 2048, "h": 2048}),
+            dds.tex.resize = ResizeVariant::Target {
+                width: 2048,
+                height: 2048,
             };
 
             let mut tga = PerFileSettings::for_game(game);
             tga.pattern = Pattern::wildcard("*.tga");
-            tga.tex_optimize = 0;
+            tga.tex_optimize = OptimizationLevel::Disabled;
 
             let mut meshes = PerFileSettings::for_game(game);
             meshes.pattern = Pattern::wildcard("*.nif");
-            meshes.nif_optimize = 0;
+            meshes.nif_optimize = OptimizationLevel::Disabled;
 
             let mut sounds = PerFileSettings::for_game(game);
             sounds.pattern = Pattern::wildcard("*.[ow][ga][gv]");
@@ -269,7 +229,11 @@ impl Profile {
         profile
     }
 
-    pub(super) fn into_runtime(self) -> Result<RuntimeProfile, String> {
+    pub(super) fn into_runtime(
+        self,
+        optimization_mode: OptimizationMode,
+        dry_run: bool,
+    ) -> Result<RuntimeProfile, String> {
         let mut per_file_settings = self
             .per_file_settings
             .into_iter()
@@ -278,36 +242,49 @@ impl Profile {
         per_file_settings.push(self.base_per_file_settings.into_runtime()?);
 
         Ok(RuntimeProfile {
-            optimization_mode: self.optimization_mode,
-            bsa_operation: match self.bsa_operation {
-                Some(BsaOperation::Create) => ArchiveJobOperation::Create,
-                Some(BsaOperation::Extract) => ArchiveJobOperation::Extract,
-                None => ArchiveJobOperation::None,
-            },
+            optimization_mode,
+            bsa_operation: self.bsa_operation,
             bsa_make_dummy_plugins: self.bsa_make_dummy_plugins,
             bsa_remove_files: self.bsa_remove_files,
             bsa_allow_compression: self.bsa_allow_compression,
             bsa_make_overrides: self.bsa_make_overrides,
             bsa_max_size_mb: self.bsa_max_size_mb,
-            dry_run: self.dry_run,
+            dry_run,
             target_game: self.target_game.into(),
             per_file_settings,
         })
     }
 
     pub(super) fn validate(&self) -> Result<(), String> {
-        let runtime = self.clone().into_runtime()?;
+        self.base_per_file_settings.tex.resize.validate()?;
+        for settings in &self.per_file_settings {
+            settings.tex.resize.validate()?;
+        }
+        let runtime = self
+            .clone()
+            .into_runtime(OptimizationMode::SingleMod, false)?;
         crate::manager::validate_profile_rules(runtime.per_file_settings)
     }
 }
 
-fn set_operation(enabled: bool, is_default: bool, value: &mut u8) {
+pub(super) fn set_operation(enabled: bool, value: &mut OptimizationLevel) {
     if enabled {
-        if is_default && *value == 0 {
-            *value = 2;
+        if *value == OptimizationLevel::Disabled {
+            *value = OptimizationLevel::Optimize;
         }
     } else {
-        *value = 0;
+        *value = OptimizationLevel::Disabled;
+    }
+}
+
+pub(super) fn update_profile_game(profile: &mut Profile, game: Game) {
+    profile.target_game = game;
+    for settings in std::iter::once(&mut profile.base_per_file_settings)
+        .chain(profile.per_file_settings.iter_mut())
+    {
+        settings.tex.game = game;
+        settings.nif.target_game = game;
+        settings.hkx_target = game;
     }
 }
 
@@ -316,38 +293,25 @@ pub(super) fn apply_profile_operations(
     game: Game,
     operations: &JobOperations,
 ) -> Result<(), String> {
-    profile.target_game = game;
-    profile.bsa_operation = match operations.archive {
-        ArchiveJobOperation::None => None,
-        ArchiveJobOperation::Create => Some(BsaOperation::Create),
-        ArchiveJobOperation::Extract => Some(BsaOperation::Extract),
-    };
+    update_profile_game(profile, game);
+    profile.bsa_operation = operations.archive;
     profile.bsa_remove_files = operations.remove_packed_files;
     profile.bsa_allow_compression = operations.compress_archives;
     profile.bsa_make_dummy_plugins = operations.make_dummy_plugins;
     profile.bsa_make_overrides = operations.make_overrides;
     profile.bsa_max_size_mb = operations.bsa_max_size_mb;
 
-    let update_game = |settings: &mut PerFileSettings| {
-        settings.tex.game = game;
-        settings.nif.target_game = game;
-        settings.hkx_target = game;
-    };
-    update_game(&mut profile.base_per_file_settings);
     let defaults = &mut profile.base_per_file_settings;
     set_operation(
         operations.assets.contains(&AssetOperation::Meshes),
-        true,
         &mut defaults.nif_optimize,
     );
     set_operation(
         operations.assets.contains(&AssetOperation::Textures),
-        true,
         &mut defaults.tex_optimize,
     );
     set_operation(
         operations.assets.contains(&AssetOperation::Animations),
-        true,
         &mut defaults.hkx_optimize,
     );
     defaults.pack = operations.pack;
@@ -357,33 +321,26 @@ pub(super) fn apply_profile_operations(
     defaults.nif.optimize = operations.optimize_mesh_data;
     defaults.tex.resize = resize_variant(operations.texture_resize)?;
 
-    for settings in &mut profile.per_file_settings {
-        update_game(settings);
-    }
     Ok(())
 }
 
 pub(super) fn operations_from_profile(profile: &Profile) -> Result<JobOperations, String> {
     let defaults = &profile.base_per_file_settings;
     let mut assets = BTreeSet::new();
-    if defaults.nif_optimize > 0 {
+    if defaults.nif_optimize.enabled() {
         assets.insert(AssetOperation::Meshes);
     }
-    if defaults.tex_optimize > 0 {
+    if defaults.tex_optimize.enabled() {
         assets.insert(AssetOperation::Textures);
     }
-    if defaults.hkx_optimize > 0 {
+    if defaults.hkx_optimize.enabled() {
         assets.insert(AssetOperation::Animations);
     }
     Ok(JobOperations {
         assets,
-        archive: match profile.bsa_operation {
-            Some(BsaOperation::Create) => ArchiveJobOperation::Create,
-            Some(BsaOperation::Extract) => ArchiveJobOperation::Extract,
-            None => ArchiveJobOperation::None,
-        },
+        archive: profile.bsa_operation,
         bsa_max_size_mb: profile.bsa_max_size_mb,
-        dry_run: profile.dry_run,
+        dry_run: false,
         pack: defaults.pack,
         remove_packed_files: profile.bsa_remove_files,
         compress_textures: defaults.tex.compress,
@@ -431,29 +388,14 @@ pub(crate) fn quick_task_operations(
 }
 
 pub(super) fn resize_summary(resize: &ResizeVariant) -> String {
-    match resize.index {
-        0 => "No resize".to_owned(),
-        1 => {
-            let ratio = resize.value.get("ratio").and_then(Value::as_u64);
-            let min = resize.value.get("min");
-            let width = min.and_then(|value| value.get("w")).and_then(Value::as_u64);
-            let height = min.and_then(|value| value.get("h")).and_then(Value::as_u64);
-            match (ratio, width, height) {
-                (Some(ratio), Some(width), Some(height)) => {
-                    format!("Resize by ratio {ratio}, minimum {width}×{height}")
-                }
-                _ => "Resize ratio settings are invalid".to_owned(),
-            }
-        }
-        2 => {
-            let width = resize.value.get("w").and_then(Value::as_u64);
-            let height = resize.value.get("h").and_then(Value::as_u64);
-            match (width, height) {
-                (Some(width), Some(height)) => format!("Resize to {width}×{height}"),
-                _ => "Resize dimensions are invalid".to_owned(),
-            }
-        }
-        _ => format!("Unknown resize mode {}", resize.index),
+    match resize {
+        ResizeVariant::None => "No resize".to_owned(),
+        ResizeVariant::Ratio {
+            ratio,
+            min_width,
+            min_height,
+        } => format!("Resize by ratio {ratio}, minimum {min_width}×{min_height}"),
+        ResizeVariant::Target { width, height } => format!("Resize to {width}×{height}"),
     }
 }
 
@@ -484,10 +426,7 @@ pub(crate) fn runtime_profile_for_job(
         .find(|(existing, _)| existing == name)
         .ok_or_else(|| format!("Profile not found: {name}"))?;
     apply_profile_operations(&mut profile, target_game, &operations)?;
-    profile.dry_run = operations.dry_run;
-    let mut runtime = profile.into_runtime()?;
-    runtime.optimization_mode = OptimizationMode::SingleMod;
-    Ok(runtime)
+    profile.into_runtime(OptimizationMode::SingleMod, operations.dry_run)
 }
 
 pub(crate) fn runtime_profile_for_quick_task(
@@ -496,10 +435,7 @@ pub(crate) fn runtime_profile_for_quick_task(
 ) -> Result<RuntimeProfile, String> {
     let mut profile = Profile::for_game(target_game);
     apply_profile_operations(&mut profile, target_game, &operations)?;
-    profile.dry_run = operations.dry_run;
-    let mut runtime = profile.into_runtime()?;
-    runtime.optimization_mode = OptimizationMode::SingleMod;
-    Ok(runtime)
+    profile.into_runtime(OptimizationMode::SingleMod, operations.dry_run)
 }
 
 pub(crate) fn save_profile_for_job(
@@ -512,64 +448,51 @@ pub(crate) fn save_profile_for_job(
     if name.is_empty() {
         return Err("Profile name cannot be empty.".to_owned());
     }
-    let path = settings_path();
-    let mut settings = settings_from_file_checked(&path)?;
-
-    let index = if let Some(index) = settings
-        .profiles_
-        .iter()
-        .position(|(existing, _)| existing == name)
-    {
-        index
-    } else {
-        let mut source = settings
+    edit_settings(|settings| {
+        let index = if let Some(index) = settings
             .profiles_
             .iter()
-            .find(|(existing, _)| existing == source_name)
-            .map(|(_, profile)| profile.clone())
-            .unwrap_or_else(|| Profile::for_game(target_game));
-        source.input_path.clear();
-        source.optimization_mode = OptimizationMode::SingleMod;
-        source.mods_blacklist.clear();
-        settings.profiles_.push((name.to_owned(), source));
-        settings.profiles_.len() - 1
-    };
-
-    apply_profile_operations(&mut settings.profiles_[index].1, target_game, &operations)?;
-    settings.current_profile_index_ = index;
-    settings.validate()?;
-    settings.validate_profiles()?;
-
-    write_settings_file(&path, &settings)?;
-
-    Ok(settings
-        .profiles_
-        .into_iter()
-        .map(|(profile_name, _)| profile_name)
-        .collect())
+            .position(|(existing, _)| existing == name)
+        {
+            index
+        } else {
+            let source = settings
+                .profiles_
+                .iter()
+                .find(|(existing, _)| existing == source_name)
+                .map(|(_, profile)| profile.clone())
+                .unwrap_or_else(|| Profile::for_game(target_game));
+            settings.profiles_.push((name.to_owned(), source));
+            settings.profiles_.len() - 1
+        };
+        apply_profile_operations(&mut settings.profiles_[index].1, target_game, &operations)?;
+        settings.current_profile_index_ = index;
+        Ok(settings
+            .profiles_
+            .iter()
+            .map(|(profile_name, _)| profile_name.clone())
+            .collect())
+    })
 }
 
 pub(crate) fn delete_profile_for_gui(name: &str) -> Result<Vec<String>, String> {
-    let path = settings_path();
-    let mut settings = settings_from_file_checked(&path)?;
-    if settings.profiles_.len() <= 1 {
-        return Err("CAO must keep at least one profile.".to_owned());
-    }
-    let index = settings
-        .profiles_
-        .iter()
-        .position(|(existing, _)| existing == name)
-        .ok_or_else(|| format!("Profile not found: {name}"))?;
-    settings.profiles_.remove(index);
-    settings.current_profile_index_ = settings
-        .current_profile_index_
-        .min(settings.profiles_.len() - 1);
-    settings.validate()?;
-    settings.validate_profiles()?;
-    write_settings_file(&path, &settings)?;
-    Ok(settings
-        .profiles_
-        .into_iter()
-        .map(|(profile_name, _)| profile_name)
-        .collect())
+    edit_settings(|settings| {
+        if settings.profiles_.len() <= 1 {
+            return Err("CAO must keep at least one profile.".to_owned());
+        }
+        let index = settings
+            .profiles_
+            .iter()
+            .position(|(existing, _)| existing == name)
+            .ok_or_else(|| format!("Profile not found: {name}"))?;
+        settings.profiles_.remove(index);
+        settings.current_profile_index_ = settings
+            .current_profile_index_
+            .min(settings.profiles_.len() - 1);
+        Ok(settings
+            .profiles_
+            .iter()
+            .map(|(profile_name, _)| profile_name.clone())
+            .collect())
+    })
 }

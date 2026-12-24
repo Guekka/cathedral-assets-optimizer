@@ -1,76 +1,20 @@
+use super::operations::update_profile_game;
 use super::*;
 use crate::RuntimeProfile;
+use fs2::FileExt;
 use std::{
     env, fs,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 impl Settings {
-    fn current_profile(&self) -> &(String, Profile) {
-        &self.profiles_[self.current_profile_index_]
-    }
-
-    fn migrate_legacy_settings(&mut self) -> Result<(), String> {
-        self.validate()?;
-        if self.run_context.is_none() {
-            self.run_context = Some(RunContext::from_profile(&self.current_profile().1));
-        }
-        if self.gui.workspace.is_none() {
-            self.gui.workspace = Some(if self.gui.gui_mode == GuiMode::QuickOptimize {
-                Workspace::QuickTasks
-            } else {
-                Workspace::Customize
-            });
-        }
-        if self.gui.quick_target_game.is_none() {
-            self.gui.quick_target_game = Some(match self.current_profile().1.target_game {
-                Game::Sle | Game::Sse => self.current_profile().1.target_game,
-                _ => Game::Sse,
-            });
-        }
-        Ok(())
-    }
-
-    fn synchronize_legacy_fields(&mut self) {
-        if let Some(run_context) = self.run_context.as_ref()
-            && let Some((_, profile)) = self.profiles_.get_mut(self.current_profile_index_)
-        {
-            run_context.apply_to(profile);
-        }
-        if let Some(workspace) = self.gui.workspace {
-            self.gui.gui_mode = match workspace {
-                Workspace::QuickTasks => GuiMode::QuickOptimize,
-                Workspace::Customize => GuiMode::Advanced,
-            };
-        }
-    }
-
     pub(super) fn run_context(&self) -> &RunContext {
-        self.run_context
-            .as_ref()
-            .expect("settings must be migrated after loading")
-    }
-
-    pub(super) fn workspace(&self) -> Workspace {
-        self.gui.workspace.unwrap_or_else(|| {
-            if self.gui.gui_mode == GuiMode::QuickOptimize {
-                Workspace::QuickTasks
-            } else {
-                Workspace::Customize
-            }
-        })
-    }
-
-    pub(super) fn quick_target_game(&self) -> Game {
-        self.gui
-            .quick_target_game
-            .unwrap_or_else(|| match self.current_profile().1.target_game {
-                Game::Sle | Game::Sse => self.current_profile().1.target_game,
-                _ => Game::Sse,
-            })
+        &self.run_context
     }
 
     pub(super) fn validate(&self) -> Result<(), String> {
+        validate_schema(self.schema_version)?;
         if self.profiles_.is_empty() {
             return Err("CAO settings must contain at least one profile".to_owned());
         }
@@ -89,11 +33,7 @@ impl Settings {
 }
 
 pub(super) fn default_settings() -> Settings {
-    let gui = GuiSettings {
-        workspace: Some(Workspace::QuickTasks),
-        quick_target_game: Some(Game::Sse),
-        ..GuiSettings::default()
-    };
+    let gui = GuiSettings::default();
     let profiles = vec![
         ("FNV".to_owned(), Profile::for_game(Game::Fnv)),
         ("SSE".to_owned(), Profile::for_game(Game::Sse)),
@@ -101,10 +41,10 @@ pub(super) fn default_settings() -> Settings {
         ("FO4NG".to_owned(), Profile::for_game(Game::Fo4)),
         ("Starfield".to_owned(), Profile::for_game(Game::Starfield)),
     ];
-    let run_context = RunContext::from_profile(&profiles[0].1);
     Settings {
+        schema_version: SCHEMA_VERSION,
         gui,
-        run_context: Some(run_context),
+        run_context: RunContext::default(),
         profiles_: profiles,
         current_profile_index_: 0,
     }
@@ -116,7 +56,7 @@ pub(super) fn default_runtime_profile() -> Result<RuntimeProfile, String> {
     settings.profiles_[settings.current_profile_index_]
         .1
         .clone()
-        .into_runtime()
+        .into_runtime(OptimizationMode::SingleMod, false)
 }
 
 pub(super) const APP_NAME: &str = "cathedral_assets_optimizer";
@@ -235,7 +175,20 @@ pub(super) fn settings_from_file(path: &Path) -> Settings {
     settings_from_file_checked(path).unwrap_or_else(|_| default_settings())
 }
 
-pub(super) fn settings_from_file_checked(path: &Path) -> Result<Settings, String> {
+fn lock_settings(path: &Path) -> Result<fs::File, String> {
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(path.with_extension("json.lock"))
+        .map_err(|error| format!("Failed to open CAO settings lock: {error}"))?;
+    lock.lock_exclusive()
+        .map_err(|error| format!("Failed to lock CAO settings: {error}"))?;
+    Ok(lock)
+}
+
+fn settings_from_file_unlocked(path: &Path) -> Result<Settings, String> {
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -248,14 +201,22 @@ pub(super) fn settings_from_file_checked(path: &Path) -> Result<Settings, String
             ));
         }
     };
-    let mut settings = serde_json::from_slice::<Settings>(&bytes)
+    let settings = serde_json::from_slice::<Settings>(&bytes)
         .map_err(|error| format!("CAO settings {} are invalid JSON: {error}", path.display()))?;
     settings
-        .migrate_legacy_settings()
+        .validate()
         .map_err(|error| format!("CAO settings {} are invalid: {error}", path.display()))?;
     settings
         .validate_profiles()
         .map_err(|error| format!("A CAO profile in {} is invalid: {error}", path.display()))?;
+    Ok(settings)
+}
+
+pub(super) fn settings_from_file_checked(path: &Path) -> Result<Settings, String> {
+    let lock = lock_settings(path)?;
+    recover_settings(path)?;
+    let settings = settings_from_file_unlocked(path)?;
+    FileExt::unlock(&lock).map_err(|error| format!("Failed to unlock CAO settings: {error}"))?;
     Ok(settings)
 }
 
@@ -277,28 +238,34 @@ pub(crate) fn current_profile_name_for_gui() -> Result<String, String> {
         .ok_or_else(|| "CAO settings current profile index is out of range".to_owned())
 }
 
+fn validate_schema(version: u32) -> Result<(), String> {
+    if version == SCHEMA_VERSION {
+        Ok(())
+    } else {
+        Err(format!(
+            "unsupported CAO JSON schema version {version}; expected {SCHEMA_VERSION}"
+        ))
+    }
+}
+
 pub(crate) fn gui_preferences_for_gui() -> Result<GuiPreferences, String> {
     let settings = settings_from_file_checked(&settings_path())?;
     Ok(GuiPreferences {
-        workspace: settings.workspace(),
-        quick_target_game: settings.quick_target_game(),
+        workspace: settings.gui.workspace,
+        quick_target_game: settings.gui.quick_target_game,
         theme: settings.gui.gui_theme,
         selected_pattern: settings.gui.selected_pattern,
     })
 }
 
 pub(crate) fn save_gui_preferences_for_gui(preferences: GuiPreferences) -> Result<(), String> {
-    let path = settings_path();
-    let mut settings = settings_from_file_checked(&path)?;
-    settings.gui.workspace = Some(preferences.workspace);
-    settings.gui.quick_target_game = Some(preferences.quick_target_game);
-    settings.gui.gui_mode = match preferences.workspace {
-        Workspace::QuickTasks => GuiMode::QuickOptimize,
-        Workspace::Customize => GuiMode::Advanced,
-    };
-    settings.gui.gui_theme = preferences.theme;
-    settings.gui.selected_pattern = preferences.selected_pattern;
-    save_rule_change(&settings)
+    edit_settings(|settings| {
+        settings.gui.workspace = preferences.workspace;
+        settings.gui.quick_target_game = preferences.quick_target_game;
+        settings.gui.gui_theme = preferences.theme;
+        settings.gui.selected_pattern = preferences.selected_pattern;
+        Ok(())
+    })
 }
 
 pub(crate) fn run_context_for_gui() -> Result<RunContext, String> {
@@ -307,92 +274,89 @@ pub(crate) fn run_context_for_gui() -> Result<RunContext, String> {
 }
 
 pub(crate) fn save_run_context_for_gui(run_context: RunContext) -> Result<(), String> {
-    let path = settings_path();
-    let mut settings = settings_from_file_checked(&path)?;
-    settings.run_context = Some(run_context);
-    save_rule_change(&settings)
+    edit_settings(|settings| {
+        settings.run_context = run_context;
+        Ok(())
+    })
 }
 
 pub(crate) fn select_profile_for_gui(name: &str) -> Result<(), String> {
-    let path = settings_path();
-    let mut settings = settings_from_file_checked(&path)?;
-    settings.current_profile_index_ = settings
-        .profiles_
-        .iter()
-        .position(|(existing, _)| existing == name)
-        .ok_or_else(|| format!("Profile not found: {name}"))?;
-    save_rule_change(&settings)
+    edit_settings(|settings| {
+        settings.current_profile_index_ = settings
+            .profiles_
+            .iter()
+            .position(|(existing, _)| existing == name)
+            .ok_or_else(|| format!("Profile not found: {name}"))?;
+        Ok(())
+    })
 }
 
 pub(crate) fn update_profile_game_for_gui(name: &str, game: Game) -> Result<(), String> {
-    let path = settings_path();
-    let mut settings = settings_from_file_checked(&path)?;
-    let (_, profile) = settings
-        .profiles_
-        .iter_mut()
-        .find(|(existing, _)| existing == name)
-        .ok_or_else(|| format!("Profile not found: {name}"))?;
-    profile.target_game = game;
-    save_rule_change(&settings)
+    edit_profile(name, |profile| {
+        update_profile_game(profile, game);
+        Ok(())
+    })
 }
 
 pub(crate) fn import_profile_for_gui(path: &Path) -> Result<(String, Vec<String>), String> {
-    let mut profile = load_profile_file(path)?;
+    let profile_file = load_profile_file(path)?;
     let name = path
         .file_stem()
         .and_then(|stem| stem.to_str())
         .filter(|stem| !stem.trim().is_empty())
         .ok_or_else(|| "The selected profile file has no valid name.".to_owned())?
         .to_owned();
-    let settings_path = settings_path();
-    let mut settings = settings_from_file_checked(&settings_path)?;
-    if settings
-        .profiles_
-        .iter()
-        .any(|(existing, _)| existing == &name)
-    {
-        return Err(format!("A profile named '{name}' already exists."));
-    }
-    profile.input_path.clear();
-    profile.optimization_mode = OptimizationMode::SingleMod;
-    profile.dry_run = false;
-    profile.mods_blacklist.clear();
-    settings.profiles_.push((name.clone(), profile));
-    settings.current_profile_index_ = settings.profiles_.len() - 1;
-    settings.validate()?;
-    settings.validate_profiles()?;
-    write_settings_file(&settings_path, &settings)?;
-    Ok((
-        name,
+    edit_settings(|settings| {
+        if settings
+            .profiles_
+            .iter()
+            .any(|(existing, _)| existing == &name)
+        {
+            return Err(format!("A profile named '{name}' already exists."));
+        }
         settings
             .profiles_
-            .into_iter()
-            .map(|(profile_name, _)| profile_name)
-            .collect(),
-    ))
+            .push((name.clone(), profile_file.profile));
+        settings.current_profile_index_ = settings.profiles_.len() - 1;
+        Ok((
+            name.clone(),
+            settings
+                .profiles_
+                .iter()
+                .map(|(profile_name, _)| profile_name.clone())
+                .collect(),
+        ))
+    })
 }
 
 pub(crate) fn export_profile_for_gui(name: &str, path: &Path) -> Result<(), String> {
     let settings = settings_from_file_checked(&settings_path())?;
-    let mut profile = settings
+    let profile = settings
         .profiles_
         .iter()
         .find(|(existing, _)| existing == name)
         .map(|(_, profile)| profile.clone())
         .ok_or_else(|| format!("Profile not found: {name}"))?;
-    settings.run_context().apply_to(&mut profile);
-    let contents = serde_json::to_vec_pretty(&profile)
+    let file = ProfileFile {
+        schema_version: SCHEMA_VERSION,
+        profile,
+        run_context: settings.run_context.clone(),
+    };
+    let contents = serde_json::to_vec_pretty(&file)
         .map_err(|error| format!("Failed to serialize profile '{name}': {error}"))?;
     fs::write(path, contents)
         .map_err(|error| format!("Failed to export profile to {}: {error}", path.display()))
 }
 
 pub(super) fn write_settings_file(path: &Path, settings: &Settings) -> Result<(), String> {
-    let mut serializable = settings.clone();
-    serializable.synchronize_legacy_fields();
-    let contents = serde_json::to_vec_pretty(&serializable)
+    let contents = serde_json::to_vec_pretty(settings)
         .map_err(|error| format!("Failed to serialize CAO settings: {error}"))?;
-    let temporary_path = path.with_extension(format!("json.tmp.{}", std::process::id()));
+    static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
+    let temporary_path = path.with_extension(format!(
+        "json.tmp.{}.{}",
+        std::process::id(),
+        NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
+    ));
     fs::write(&temporary_path, contents).map_err(|error| {
         format!(
             "Failed to save CAO settings {}: {error}",
@@ -401,13 +365,7 @@ pub(super) fn write_settings_file(path: &Path, settings: &Settings) -> Result<()
     })?;
     #[cfg(windows)]
     if path.exists() {
-        let backup_path = path.with_extension(format!("json.bak.{}", std::process::id()));
-        if backup_path.exists() {
-            return Err(format!(
-                "A previous settings backup exists at {}. Resolve it before saving again.",
-                backup_path.display()
-            ));
-        }
+        let backup_path = path.with_extension("json.bak");
         fs::rename(path, &backup_path).map_err(|error| {
             format!(
                 "Failed to preserve existing CAO settings {}: {error}",
@@ -436,10 +394,50 @@ pub(super) fn write_settings_file(path: &Path, settings: &Settings) -> Result<()
         .map_err(|error| format!("Failed to save CAO settings {}: {error}", path.display()))
 }
 
-pub(super) fn save_rule_change(settings: &Settings) -> Result<(), String> {
+fn recover_settings(path: &Path) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let backup = path.with_extension("json.bak");
+        if !path.exists() && backup.exists() {
+            fs::rename(&backup, path)
+                .map_err(|error| format!("Failed to recover CAO settings backup: {error}"))?;
+        } else if path.exists() && backup.exists() {
+            fs::remove_file(&backup)
+                .map_err(|error| format!("Failed to remove stale CAO settings backup: {error}"))?;
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = path;
+    Ok(())
+}
+
+pub(super) fn edit_settings<T>(
+    edit: impl FnOnce(&mut Settings) -> Result<T, String>,
+) -> Result<T, String> {
+    let path = settings_path();
+    let lock = lock_settings(&path)?;
+    recover_settings(&path)?;
+    let mut settings = settings_from_file_unlocked(&path)?;
+    let result = edit(&mut settings)?;
     settings.validate()?;
     settings.validate_profiles()?;
-    write_settings_file(&settings_path(), settings)
+    write_settings_file(&path, &settings)?;
+    FileExt::unlock(&lock).map_err(|error| format!("Failed to unlock CAO settings: {error}"))?;
+    Ok(result)
+}
+
+pub(super) fn edit_profile<T>(
+    name: &str,
+    edit: impl FnOnce(&mut Profile) -> Result<T, String>,
+) -> Result<T, String> {
+    edit_settings(|settings| {
+        let (_, profile) = settings
+            .profiles_
+            .iter_mut()
+            .find(|(existing, _)| existing == name)
+            .ok_or_else(|| format!("Profile not found: {name}"))?;
+        edit(profile)
+    })
 }
 
 pub(crate) fn runtime_profile_for_name(name: &str) -> Result<(PathBuf, RuntimeProfile), String> {
@@ -449,23 +447,38 @@ pub(crate) fn runtime_profile_for_name(name: &str) -> Result<(PathBuf, RuntimePr
         .iter()
         .find(|(existing, _)| existing == name)
         .ok_or_else(|| format!("Profile not found: {name}"))?;
-    let mut profile = profile.clone();
-    settings.run_context().apply_to(&mut profile);
-    Ok((PathBuf::from(&profile.input_path), profile.into_runtime()?))
+    let run = settings.run_context();
+    Ok((
+        PathBuf::from(&run.input_path),
+        profile
+            .clone()
+            .into_runtime(run.optimization_mode, run.dry_run)?,
+    ))
 }
 
 pub(crate) fn runtime_profile_from_file(path: &Path) -> Result<(PathBuf, RuntimeProfile), String> {
-    let profile = load_profile_file(path)?;
-    Ok((PathBuf::from(&profile.input_path), profile.into_runtime()?))
+    let ProfileFile {
+        schema_version: _,
+        profile,
+        run_context,
+    } = load_profile_file(path)?;
+    Ok((
+        PathBuf::from(&run_context.input_path),
+        profile.into_runtime(run_context.optimization_mode, run_context.dry_run)?,
+    ))
 }
 
-pub(super) fn load_profile_file(path: &Path) -> Result<Profile, String> {
+pub(super) fn load_profile_file(path: &Path) -> Result<ProfileFile, String> {
     let error = format!(
         "Failed to load profile from JSON file: {}. Check that the file exists and has a valid profile format.",
         path.display()
     );
     let contents = fs::read(path).map_err(|_| error.clone())?;
-    let profile = serde_json::from_slice::<Profile>(&contents).map_err(|_| error.clone())?;
-    profile.validate().map_err(|_| error)?;
-    Ok(profile)
+    let file = serde_json::from_slice::<ProfileFile>(&contents)
+        .map_err(|error| format!("Failed to parse profile {}: {error}", path.display()))?;
+    validate_schema(file.schema_version)?;
+    file.profile
+        .validate()
+        .map_err(|error| format!("Profile {} is invalid: {error}", path.display()))?;
+    Ok(file)
 }

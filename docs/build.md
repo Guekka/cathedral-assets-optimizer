@@ -1,63 +1,52 @@
 # Build CAO from source
 
-CAO is built as a Rust executable with a Slint desktop UI and the existing CLI. CMake is used only to
-unpack fixture archives and run the Rust test suite.
-
-The app is the workspace's root package (`src/` and `tests/`); the reusable Bethutil crate lives in
-`crates/bethutil/`, with its archived test fixtures in `crates/bethutil/tests/fixtures/`.
+CAO is a Rust workspace with a Slint desktop UI and CLI. The app lives in the root package (`src/`),
+and the reusable Bethutil crate lives in `crates/bethutil/`.
 
 ## Requirements
 
 - Rust 1.88 or later with Cargo
-- A native C/C++ toolchain and the platform graphics/windowing development libraries required by
-  Slint and third-party Rust dependencies such as `nifly`
-- CMake 3.21 or later and Ninja to run the fixture-backed CTest suite
+- A native compiler and the platform graphics/windowing development libraries required by Slint
+  and native third-party dependencies such as `nifly`
 
 ## Build the executable
-
-From the repository root:
 
 ```sh
 cargo build --locked --release --bin Cathedral_Assets_Optimizer
 ```
 
-The executable is written to `target/release/`. Launching it without arguments opens the desktop UI;
-use `--cli` for headless runs. On Windows, build from a Visual Studio Developer PowerShell so Cargo
-can find the MSVC toolchain.
+The executable is written to `target/release/`. Launch it without arguments for the desktop UI, or
+pass `--cli` for headless runs. On Windows, use a Visual Studio Developer PowerShell so Cargo can
+find the MSVC toolchain.
 
 ## Test
 
-Configure and run the complete Rust test suite, including Bethutil's archived fixtures:
+Cargo runs all unit, integration, and fixture-backed tests. The Bethutil test helper extracts the
+archived `.7z` fixtures with pure-Rust decompression into `target/bethutil-fixtures/` on first use.
 
 ```sh
-cmake --preset rust-tests
-ctest --preset rust-tests
+cargo test --locked --workspace --all-targets
 ```
-
-The `rust-tests` preset uses Ninja and writes fixtures and build output under `build-rust/`.
 
 ## Linux release bundle
 
 The Linux CI bundle is built on Ubuntu 24.04 against system libraries, so it does not depend on
-Nix-store paths. It is not a fully static or AppImage package: it needs a compatible glibc and the
-host's usual X11/Wayland, XKB, graphics, font, and zlib runtime libraries. Older distributions may
-need a newer runtime.
+Nix-store paths. It needs a compatible glibc and the host's X11/Wayland, XKB, graphics, font, and
+zlib runtime libraries.
 
 ## Linux with Nix
 
-The repository flake provides Rust, CMake, Ninja, a native compiler, zlib, and the Linux graphics,
-windowing, and font dependencies used by Slint:
+The repository flake provides Rust, a native compiler, and the Linux graphics, windowing, and font
+dependencies used by Slint:
 
 ```sh
 nix develop
 cargo build --locked --release --bin Cathedral_Assets_Optimizer
-cmake --preset rust-tests
-ctest --preset rust-tests
+cargo test --locked --workspace --all-targets
 ```
 
-Generate the bundled dependency notices after dependency updates with:
+Generate dependency notices after dependency updates with:
 
 ```sh
-mkdir -p target
 cargo about generate --workspace --locked about.hbs --output-file target/THIRD_PARTY_NOTICES.html
 ```

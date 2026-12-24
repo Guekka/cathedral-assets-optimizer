@@ -1,15 +1,14 @@
 # Per-file patterns
 
 Profiles can assign different packing and optimization settings to files by relative path. Patterns
-are stored in the ordered `per_file_settings_` array; CAO uses the first match. The profile's
-`base_per_file_settings_` is the fallback when no array entry matches.
+are stored in the ordered `per_file_settings` array; CAO uses the first match. The profile's
+`base_per_file_settings` is the fallback when no array entry matches.
 
 In **Customize**, add rules at the top of the list so they take precedence over older rules. A new
 rule can copy settings from the default or another rule. Rule names are optional and only affect the
 display label.
 
-Each entry contains a `pattern` object. New profiles use string type names; legacy numeric types `0`
-and `1` are still accepted.
+Each entry contains a `pattern` object with a string type name.
 
 ```json
 {"pattern": {"pattern": "textures/*.dds", "type": "wildcard"}}
@@ -42,7 +41,7 @@ texture folder:
 For example, to apply a texture setting before the fallback, put its entry first:
 
 ```json
-"per_file_settings_": [
+"per_file_settings": [
   {"pattern": {"pattern": "textures/landscape/*.dds", "type": "wildcard"}, "pack": true},
   {"pattern": {"pattern": "*", "type": "wildcard"}, "pack": true}
 ]

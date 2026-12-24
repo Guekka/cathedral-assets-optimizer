@@ -47,13 +47,10 @@ Cathedral_Assets_Optimizer --cli SSE "/mods/Mod A" "/mods/Mod B"
 
 With no directory arguments, CAO uses the shared `run_context` input path and scope. When directories
 are provided, each is processed independently as a single mod; the shared input path and several-mod
-scope are ignored. Legacy `input_path`, `optimization_mode`, and `dry_run` fields remain in the active
-profile as a compatibility mirror for older CAO versions.
+scope are ignored.
 
-Named profiles are read from `settings.json` under the platform configuration directory. Existing
-settings without `run_context` migrate the selected profile's legacy input path, scope, and dry-run
-values on read. The new shared context is written at settings level and mirrored into the active
-profile when saved, preserving a rollback path.
+Named profiles are read from `settings.json` under the platform configuration directory. Input path,
+scope, and dry-run state live only in the shared `run_context` object.
 
 ## Run a JSON profile
 
@@ -64,9 +61,10 @@ Cathedral_Assets_Optimizer --cli --json profile.json
 Cathedral_Assets_Optimizer --cli --json profile.json "/mods/My Mod"
 ```
 
-The profile uses CAO's existing JSON format. It includes fields such as `target_game`, `bsa_operation`,
-`bsa_max_size_mb`, `base_per_file_settings_`, and `per_file_settings_`. Legacy `input_path`,
-`optimization_mode`, and `dry_run` remain accepted for compatibility. A JSON profile can be edited
+Profile files use CAO's canonical JSON schema. Each has `schema_version: 1`, a nested `profile`, and
+a nested `run_context`. The profile contains `target_game`, `bsa_operation`, `bsa_max_size_mb`,
+`base_per_file_settings`, and `per_file_settings`; the run context contains `input_path`,
+`optimization_mode`, and `dry_run`. Unknown fields are rejected. A JSON profile can be edited
 directly with a text editor. See [patterns](patterns.md) for rule ordering and matching.
 
 For command-line processing, use `dry_run: true` in a JSON profile to report planned operations without
@@ -75,7 +73,8 @@ changes. Neither is a backup.
 
 ## BSA operations
 
-Set `bsa_operation` in the profile to `"create"` or `"extract"`; use `null` for no archive operation.
+Set `bsa_operation` in the profile to `"create"` or `"extract"`; use `"none"` for no archive
+operation.
 Creation uses the selected game's archive policy and the profile's `bsa_max_size_mb` override (`0`
 uses the game default). Archives are verified before source files are removed or override markers are
 created. Extraction removes each archive after successful extraction and does not overwrite existing

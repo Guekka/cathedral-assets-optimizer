@@ -19,9 +19,7 @@
           cargo
           cargo-about
           clippy
-          cmake
           gcc
-          ninja
           pkg-config
           rustc
           rustfmt

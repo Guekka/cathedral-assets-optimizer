@@ -31,12 +31,11 @@ cargo build --locked --release --bin Cathedral_Assets_Optimizer
 
 ## Test
 
-The fixture-backed test suite uses CMake/CTest to extract Bethutil's archived fixtures before running
-the Rust workspace tests:
+Run the complete fixture-backed workspace suite with Cargo. Bethutil extracts its `.7z` test fixtures
+in Rust on first use:
 
 ```sh
-cmake --preset rust-tests
-ctest --preset rust-tests
+cargo test --locked --workspace --all-targets
 ```
 
 Rust formatting and lint checks:
@@ -60,8 +59,8 @@ Cathedral_Assets_Optimizer --cli SSE "/path/to/Mod A" "/path/to/Mod B"
 ```
 
 When mod directories are supplied, CAO processes each as a single mod. Without them, it uses the
-shared input path and one/several-mod scope from settings. Older settings and profiles are migrated
-on read while legacy profile fields remain synchronized for rollback compatibility.
+shared input path and one/several-mod scope from settings. Settings and profile JSON use a single
+canonical schema; old CAO JSON files must be recreated before use.
 
 Load a profile from a JSON file instead of the saved settings:
 
@@ -69,9 +68,9 @@ Load a profile from a JSON file instead of the saved settings:
 Cathedral_Assets_Optimizer --cli --json "/path/to/profile.json" "/path/to/Mod"
 ```
 
-Saved profiles are read from `settings.json` under the platform's CAO configuration directory. The
-profile JSON format retains CAO's existing per-file patterns, texture/NIF/HKX options, and BSA
-settings. See the [user guide](docs/user-guide.md), [patterns guide](docs/patterns.md), and
+Saved profiles are read from `settings.json` under the platform's CAO configuration directory. Profile
+JSON contains CAO's per-file patterns, texture/NIF/HKX options, BSA settings, and run context in the
+canonical schema documented in the guides. See the [user guide](docs/user-guide.md), [patterns guide](docs/patterns.md), and
 [Skyrim LE to SSE guide](docs/porting-skyrim-le-to-sse.md).
 
 HKX conversion requires the appropriate Havok converter files in a `data` directory under the

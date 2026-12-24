@@ -23,19 +23,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - uses: lukka/get-cmake@v4.5.1
         with:
-          cmakeVersion: 4.5.1
-          ninjaVersion: 1.13.2
+          components: clippy, rustfmt
       - uses: egor-tensin/vs-shell@v2.3.0
         with:
           arch: x64
 
-      - name: Configure Rust fixture tests
-        run: cmake --preset rust-tests
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Lint
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
       - name: Test workspace
-        run: ctest --preset rust-tests
+        run: cargo test --locked --workspace --all-targets
 
       - name: Build desktop app
         run: cargo build --locked --release --bin Cathedral_Assets_Optimizer

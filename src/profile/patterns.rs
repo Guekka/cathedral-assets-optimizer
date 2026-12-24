@@ -5,7 +5,7 @@ impl Pattern {
     pub(super) fn wildcard(pattern: &str) -> Self {
         Self {
             pattern: pattern.to_owned(),
-            pattern_type: 0,
+            pattern_type: FilePatternKind::Glob,
             name: String::new(),
             folder: None,
             extension: None,
@@ -15,7 +15,7 @@ impl Pattern {
     pub(super) fn regex(pattern: &str) -> Self {
         Self {
             pattern: pattern.to_owned(),
-            pattern_type: 1,
+            pattern_type: FilePatternKind::RegularExpression,
             name: String::new(),
             folder: None,
             extension: None,
@@ -30,7 +30,7 @@ impl Pattern {
         }
         Ok(Self {
             pattern: simple_rule_key(&folder, &extension),
-            pattern_type: 2,
+            pattern_type: FilePatternKind::FolderAndExtension,
             name: name.trim().to_owned(),
             folder: Some(folder),
             extension: Some(extension),

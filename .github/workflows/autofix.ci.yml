@@ -7,8 +7,6 @@ on:
       - "**/*.rs"
       - "**/Cargo.toml"
       - "**/Cargo.lock"
-      - "**/CMakeLists.txt"
-      - "**/CMakePresets.json"
       - ".github/workflows/**"
   push:
     branches: [main, dev]
@@ -16,8 +14,6 @@ on:
       - "**/*.rs"
       - "**/Cargo.toml"
       - "**/Cargo.lock"
-      - "**/CMakeLists.txt"
-      - "**/CMakePresets.json"
       - ".github/workflows/**"
     tags-ignore: ["*"]
   workflow_dispatch:
@@ -30,9 +26,4 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Format Rust
         run: cargo fmt --all
-      - name: Format CMake
-        id: cmake-format
-        uses: PuneetMatharu/cmake-format-lint-action@v1.0.8
-        with:
-          args: --in-place
       - uses: autofix-ci/action@v1.3.4

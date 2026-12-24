@@ -1,3 +1,6 @@
+#[path = "../../tests/fixture_support/mod.rs"]
+mod fixture_support;
+
 use std::{
     env, fs,
     path::{Path, PathBuf},
@@ -6,11 +9,8 @@ use std::{
 
 use super::*;
 
-fn test_data_root() -> PathBuf {
-    env::var_os("BETHUTIL_BSA_TEST_DATA_DIR").map_or_else(
-        || Path::new(env!("CARGO_MANIFEST_DIR")).join("../../build/tests"),
-        PathBuf::from,
-    )
+fn test_data_root() -> &'static Path {
+    fixture_support::prepare(&["bsa_unpack", "pack"])
 }
 
 fn temporary_path(extension: &str) -> PathBuf {

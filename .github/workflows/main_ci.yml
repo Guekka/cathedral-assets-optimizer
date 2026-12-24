@@ -10,8 +10,6 @@ on:
       - "**/Cargo.toml"
       - "**/Cargo.lock"
       - "**/*.7z"
-      - "**/CMakeLists.txt"
-      - "**/CMakePresets.json"
       - "flake.lock"
       - "flake.nix"
       - "about.toml"
@@ -30,8 +28,6 @@ on:
       - "**/Cargo.toml"
       - "**/Cargo.lock"
       - "**/*.7z"
-      - "**/CMakeLists.txt"
-      - "**/CMakePresets.json"
       - "flake.lock"
       - "flake.nix"
       - "about.toml"
@@ -60,8 +56,6 @@ jobs:
           sudo apt-get install --no-install-recommends -y \
             binutils \
             build-essential \
-            cmake \
-            ninja-build \
             pkg-config \
             libfontconfig1-dev \
             libfreetype6-dev \
@@ -83,11 +77,8 @@ jobs:
       - name: Lint
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
-      - name: Configure Rust fixture tests
-        run: cmake --preset rust-tests
-
       - name: Test workspace
-        run: ctest --preset rust-tests
+        run: cargo test --locked --workspace --all-targets
 
       - name: Install cargo-about
         run: cargo install cargo-about --version 0.9.0 --locked

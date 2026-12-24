@@ -202,7 +202,14 @@ pub(super) fn run(input_path: PathBuf, mut profile: RuntimeProfile) -> Result<()
         0,
         &format!("Finished. Elapsed time: {}s", started.elapsed().as_secs()),
     );
-    result
+    match result {
+        Ok(()) if report.failed > 0 => Err(format!(
+            "processing completed with {} failure(s): {}",
+            report.failed,
+            report.summary()
+        )),
+        other => other,
+    }
 }
 
 pub(super) fn run_job_cancellable(

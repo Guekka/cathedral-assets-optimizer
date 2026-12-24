@@ -10,35 +10,7 @@ mod logger;
 mod manager;
 mod profile;
 
-use profile::{ArchiveJobOperation, FilePatternKind, OptimizationMode};
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum OptimizationLevel {
-    Disabled,
-    Preview,
-    Optimize,
-    Force,
-}
-
-impl OptimizationLevel {
-    const fn enabled(self) -> bool {
-        !matches!(self, Self::Disabled)
-    }
-}
-
-impl TryFrom<u8> for OptimizationLevel {
-    type Error = String;
-
-    fn try_from(value: u8) -> Result<Self, Self::Error> {
-        match value {
-            0 => Ok(Self::Disabled),
-            1 => Ok(Self::Preview),
-            2 => Ok(Self::Optimize),
-            3 => Ok(Self::Force),
-            _ => Err(format!("unknown CAO optimization mode: {value}")),
-        }
-    }
-}
+use profile::{ArchiveJobOperation, FilePatternKind, OptimizationLevel, OptimizationMode};
 
 #[derive(Clone, Debug)]
 struct RuntimePerFileSettings {

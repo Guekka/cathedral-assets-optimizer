@@ -1,26 +1,19 @@
 use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+
+const SCHEMA_VERSION: u32 = 1;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub(super) enum Game {
-    #[serde(alias = "TES3", alias = "Morrowind")]
     Tes3,
-    #[serde(alias = "TES4", alias = "Oblivion")]
     Tes4,
-    #[serde(alias = "FNV", alias = "Fallout: New Vegas")]
     Fnv,
-    #[serde(alias = "SLE", alias = "Skyrim LE")]
     Sle,
-    #[serde(alias = "SSE", alias = "Skyrim SE")]
     Sse,
-    #[serde(alias = "FO4", alias = "Fallout 4")]
     Fo4,
-    #[serde(alias = "Starfield")]
     Starfield,
-    #[serde(alias = "Custom")]
     Custom,
 }
 
@@ -46,31 +39,15 @@ impl From<Game> for bethutil::Game {
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub(super) enum OptimizationMode {
     #[default]
-    #[serde(rename = "SingleMod")]
     SingleMod,
-    #[serde(rename = "SeveralMods")]
     SeveralMods,
 }
 
-impl RunContext {
-    fn from_profile(profile: &Profile) -> Self {
-        Self {
-            input_path: profile.input_path.clone(),
-            optimization_mode: profile.optimization_mode,
-            dry_run: profile.dry_run,
-        }
-    }
-
-    fn apply_to(&self, profile: &mut Profile) {
-        profile.input_path.clone_from(&self.input_path);
-        profile.optimization_mode = self.optimization_mode;
-        profile.dry_run = self.dry_run;
-    }
-}
-
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub(super) enum Workspace {
     #[default]
     QuickTasks,
@@ -78,13 +55,7 @@ pub(super) enum Workspace {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub(super) enum GuiMode {
-    QuickOptimize,
-    Medium,
-    Advanced,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
 pub(super) enum GuiTheme {
     Dark,
     Light,
@@ -99,33 +70,27 @@ pub(super) struct GuiPreferences {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 struct GuiSettings {
     gui_theme: GuiTheme,
-    remember_gui_mode: bool,
-    gui_mode: GuiMode,
-    first_run: bool,
     selected_pattern: String,
-    workspace: Option<Workspace>,
-    quick_target_game: Option<Game>,
+    workspace: Workspace,
+    quick_target_game: Game,
 }
 
 impl Default for GuiSettings {
     fn default() -> Self {
         Self {
             gui_theme: GuiTheme::Dark,
-            remember_gui_mode: false,
-            gui_mode: GuiMode::QuickOptimize,
-            first_run: true,
             selected_pattern: "*".to_owned(),
-            workspace: None,
-            quick_target_game: None,
+            workspace: Workspace::QuickTasks,
+            quick_target_game: Game::Sse,
         }
     }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub(super) struct RunContext {
     pub(super) input_path: String,
     pub(super) optimization_mode: OptimizationMode,
@@ -142,22 +107,12 @@ impl Default for RunContext {
     }
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub(super) enum BsaOperation {
-    Create,
-    Extract,
-}
-
 #[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 struct Pattern {
     pattern: String,
-    #[serde(
-        rename = "type",
-        deserialize_with = "deserialize_pattern_type",
-        serialize_with = "serialize_pattern_type"
-    )]
-    pattern_type: u8,
+    #[serde(rename = "type")]
+    pattern_type: FilePatternKind,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -166,52 +121,43 @@ struct Pattern {
     extension: Option<String>,
 }
 
-fn deserialize_pattern_type<'de, D>(deserializer: D) -> Result<u8, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let value = Value::deserialize(deserializer)?;
-    match value {
-        Value::Number(number) => number
-            .as_u64()
-            .and_then(|value| u8::try_from(value).ok())
-            .ok_or_else(|| serde::de::Error::custom("invalid file-rule type")),
-        Value::String(name) => match name.as_str() {
-            "wildcard" => Ok(0),
-            "regex" => Ok(1),
-            "simple" => Ok(2),
-            _ => Err(serde::de::Error::custom(format!(
-                "unknown file-rule type: {name}"
-            ))),
-        },
-        _ => Err(serde::de::Error::custom("invalid file-rule type")),
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "mode", rename_all = "lowercase", deny_unknown_fields)]
+enum ResizeVariant {
+    None,
+    Ratio {
+        ratio: u8,
+        min_width: u32,
+        min_height: u32,
+    },
+    Target {
+        width: u32,
+        height: u32,
+    },
+}
+
+impl ResizeVariant {
+    fn validate(&self) -> Result<(), String> {
+        match self {
+            Self::None => Ok(()),
+            Self::Ratio { ratio: 0, .. } => {
+                Err("resize ratio must be greater than zero".to_owned())
+            }
+            Self::Target {
+                width: 0,
+                height: _,
+            }
+            | Self::Target {
+                width: _,
+                height: 0,
+            } => Err("fixed resize width and height must be greater than zero".to_owned()),
+            Self::Ratio { .. } | Self::Target { .. } => Ok(()),
+        }
     }
 }
 
-fn serialize_pattern_type<S>(pattern_type: &u8, serializer: S) -> Result<S::Ok, S::Error>
-where
-    S: serde::Serializer,
-{
-    let name = match pattern_type {
-        0 => "wildcard",
-        1 => "regex",
-        2 => "simple",
-        other => {
-            return Err(serde::ser::Error::custom(format!(
-                "unknown file-rule type: {other}"
-            )));
-        }
-    };
-    serde::Serialize::serialize(name, serializer)
-}
-
 #[derive(Clone, Debug, Deserialize, Serialize)]
-struct ResizeVariant {
-    index: u8,
-    value: Value,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 struct TextureSettings {
     game: Game,
     compress: bool,
@@ -221,6 +167,7 @@ struct TextureSettings {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 struct NifSettings {
     target_game: Game,
     rename_referenced_textures: bool,
@@ -229,47 +176,65 @@ struct NifSettings {
     headpart_meshes: Vec<String>,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum OptimizationLevel {
+    Disabled,
+    Preview,
+    Optimize,
+    Force,
+}
+
+impl OptimizationLevel {
+    pub(super) const fn enabled(self) -> bool {
+        !matches!(self, Self::Disabled)
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 struct PerFileSettings {
     pack: bool,
-    tex_optimize: u8,
+    tex_optimize: OptimizationLevel,
     tex: TextureSettings,
-    nif_optimize: u8,
+    nif_optimize: OptimizationLevel,
     nif: NifSettings,
-    hkx_optimize: u8,
+    hkx_optimize: OptimizationLevel,
     hkx_target: Game,
     pattern: Pattern,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 struct Profile {
-    bsa_operation: Option<BsaOperation>,
+    bsa_operation: ArchiveJobOperation,
     bsa_make_dummy_plugins: bool,
-    #[serde(default = "default_true", skip_serializing)]
     bsa_remove_files: bool,
     bsa_allow_compression: bool,
     bsa_make_overrides: bool,
-    #[serde(default)]
     bsa_max_size_mb: u32,
-    dry_run: bool,
-    gpu_index: u32,
-    optimization_mode: OptimizationMode,
     target_game: Game,
-    input_path: String,
-    mods_blacklist: Vec<String>,
-    #[serde(rename = "base_per_file_settings_")]
     base_per_file_settings: PerFileSettings,
-    #[serde(rename = "per_file_settings_")]
     per_file_settings: Vec<PerFileSettings>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ProfileFile {
+    schema_version: u32,
+    profile: Profile,
+    run_context: RunContext,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 struct Settings {
-    #[serde(default)]
+    schema_version: u32,
     gui: GuiSettings,
-    #[serde(default)]
-    run_context: Option<RunContext>,
+    run_context: RunContext,
+    #[serde(rename = "profiles")]
     profiles_: Vec<(String, Profile)>,
+    #[serde(rename = "current_profile_index")]
     current_profile_index_: usize,
 }
 
@@ -280,7 +245,8 @@ pub(super) enum AssetOperation {
     Animations,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
 pub(super) enum ArchiveJobOperation {
     #[default]
     None,
@@ -295,11 +261,14 @@ pub(super) enum QuickTask {
     CreateBsa,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub(super) enum FilePatternKind {
     #[default]
+    #[serde(rename = "simple")]
     FolderAndExtension,
+    #[serde(rename = "wildcard")]
     Glob,
+    #[serde(rename = "regex")]
     RegularExpression,
 }
 
@@ -373,17 +342,13 @@ pub(super) struct ProfileDefaults {
     pub(super) texture_resize_summary: String,
 }
 
-fn default_true() -> bool {
-    true
-}
-
 mod operations;
 mod patterns;
 mod rules;
 mod settings;
 
 use operations::{resize_options, resize_summary, resize_variant};
-use settings::{save_rule_change, settings_from_file_checked, settings_path};
+use settings::{settings_from_file_checked, settings_path};
 
 pub(super) use operations::{
     delete_profile_for_gui, profile_defaults_for_gui, quick_task_operations,

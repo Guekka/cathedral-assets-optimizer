@@ -1,3 +1,5 @@
+mod fixture_support;
+
 use std::{
     collections::BTreeMap,
     env, fs,
@@ -48,14 +50,8 @@ impl Drop for TempRoot {
     }
 }
 
-fn fixture_root() -> PathBuf {
-    env::var_os("BETHUTIL_TEST_DATA_DIR")
-        .or_else(|| env::var_os("BETHUTIL_BSA_TEST_DATA_DIR"))
-        .or_else(|| env::var_os("BETHUTIL_TEX_TEST_DATA_DIR"))
-        .map_or_else(
-            || Path::new(env!("CARGO_MANIFEST_DIR")).join("../../build/tests"),
-            PathBuf::from,
-        )
+fn fixture_root(names: &[&str]) -> &'static Path {
+    fixture_support::prepare(names)
 }
 
 fn snapshot(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
@@ -140,7 +136,7 @@ fn mod_folder_settings(
 
 #[test]
 fn esp_file_and_memory_readers_match_the_legacy_fixture_cases() {
-    let root = fixture_root();
+    let root = fixture_root(&["esp"]);
     let headparts_path = root.join("esp/headparts.esp");
     let headparts_bytes = fs::read(&headparts_path).expect("read headparts plugin fixture");
     let headparts = esp::list_headparts(&headparts_path).expect("read headparts from disk");
@@ -184,7 +180,7 @@ fn esp_file_and_memory_readers_match_the_legacy_fixture_cases() {
 
 #[test]
 fn pack_and_unpack_fixture_archives_preserve_paths_and_payloads() {
-    let root = fixture_root();
+    let root = fixture_root(&["pack", "bsa_unpack"]);
     let temporary = TempRoot::new("archives");
     let cases = [
         (Game::Fnv, "fnv"),
@@ -263,7 +259,7 @@ fn pack_and_unpack_fixture_archives_preserve_paths_and_payloads() {
 
 #[test]
 fn nif_disk_fixture_conversions_match_reference_outputs_and_memory_roundtrips() {
-    let root = fixture_root();
+    let root = fixture_root(&["nif_convert", "nif_memory_io"]);
     let input_dir = root.join("nif_convert/in");
     let expected_dir = root.join("nif_convert/expected");
     for entry in fs::read_dir(&input_dir).expect("read NIF conversion fixtures") {
@@ -296,7 +292,7 @@ fn nif_disk_fixture_conversions_match_reference_outputs_and_memory_roundtrips() 
 
 #[test]
 fn hkx_file_and_memory_converters_match_the_legacy_fixture() {
-    let root = fixture_root();
+    let root = fixture_root(&["exe", "convert-hkx"]);
     let converter = AnimExe::detect(root.join("exe")).expect("detect HKX converter fixture");
     let input_path = root.join("convert-hkx/LE_INPUT.hkx");
     let expected = fs::read(root.join("convert-hkx/LE_EXPECTED.hkx"))
@@ -358,7 +354,7 @@ impl ModFolderCallbacks for ChangeLastByte {
 
 #[test]
 fn mod_folder_scans_and_transforms_loose_and_archived_files() {
-    let root = fixture_root();
+    let root = fixture_root(&["modfolder", "modfolder_transform"]);
     let policy = ArchiveSettings::for_game(Game::Fo4);
     let collector = CollectFiles(Mutex::new(BTreeMap::new()));
     let folder = ModFolder::new(
@@ -389,7 +385,7 @@ fn mod_folder_scans_and_transforms_loose_and_archived_files() {
 
 #[test]
 fn mod_manager_fixture_detection_preserves_marker_precedence() {
-    let root = fixture_root().join("mod_manager");
+    let root = fixture_root(&["mod_manager"]).join("mod_manager");
     assert_eq!(
         find_manager(root.join("forced")).expect("detect forced manager"),
         ModManager::ManualForced
