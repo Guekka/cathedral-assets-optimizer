@@ -20,8 +20,8 @@ use crate::{
     logger, manager,
     profile::{
         self, ArchiveJobOperation, AssetOperation, FilePatternKind, FileRule, Game, GuiPreferences,
-        GuiTheme, JobOperations, OptimizationMode, QuickTask, RuleMove, RunContext,
-        TextureResizeOptions, Workspace,
+        GuiTheme, JobOperations, OptimizationMode, QuickTask, RuleMove, TextureResizeOptions,
+        Workspace,
     },
 };
 
@@ -84,11 +84,11 @@ struct JobDraft {
     profile_name: String,
     scope: JobScope,
     target_game: Game,
-    dry_run: bool,
     operations: JobOperations,
 }
 
 enum UiEvent {
+    PreviewProgress(manager::PreviewProgress),
     PreviewFinished(Result<manager::JobPreview, String>),
     RunPreviewReady {
         result: Box<Result<manager::JobPreview, String>>,
@@ -501,20 +501,15 @@ fn reset_selected_rule_preference(window: &MainWindow) -> Result<(), String> {
     profile::save_gui_preferences_for_gui(preferences)
 }
 
-fn run_context_from_window(window: &MainWindow) -> RunContext {
-    RunContext {
-        input_path: window.get_input_folder().to_string(),
-        optimization_mode: if window.get_several_mods() {
-            OptimizationMode::SeveralMods
-        } else {
-            OptimizationMode::SingleMod
-        },
-        dry_run: window.get_dry_run(),
-    }
-}
-
 fn save_run_context(window: &MainWindow) -> Result<(), String> {
-    profile::save_run_context_for_gui(run_context_from_window(window))
+    let mut run_context = profile::run_context_for_gui()?;
+    run_context.input_path = window.get_input_folder().to_string();
+    run_context.optimization_mode = if window.get_several_mods() {
+        OptimizationMode::SeveralMods
+    } else {
+        OptimizationMode::SingleMod
+    };
+    profile::save_run_context_for_gui(run_context)
 }
 
 fn restore_rule_context(window: &MainWindow, pattern: &str) -> Result<(), String> {
@@ -992,7 +987,7 @@ fn operations_from_window(window: &MainWindow) -> Result<JobOperations, String> 
         archive,
         bsa_max_size_mb: u32::try_from(window.get_bsa_max_size_mb())
             .map_err(|error| format!("Invalid maximum archive size: {error}"))?,
-        dry_run: window.get_dry_run(),
+        dry_run: false,
         pack: window.get_pack_by_default(),
         remove_packed_files: window.get_remove_packed_files(),
         compress_textures: window.get_compress_textures(),
@@ -1035,7 +1030,7 @@ fn make_job(window: &MainWindow) -> Result<JobDraft, String> {
                 target_game,
                 quick_task,
                 remove_packed_files,
-                window.get_dry_run(),
+                false,
             )?;
             let task = match quick_task {
                 QuickTask::PrepareSkyrimAssets => TaskKind::PrepareAssets,
@@ -1080,7 +1075,6 @@ fn make_job(window: &MainWindow) -> Result<JobDraft, String> {
                 .then(|| selected_mod_folder_paths(window)),
         )?,
         target_game,
-        dry_run: window.get_dry_run(),
         operations,
     })
 }
@@ -1093,7 +1087,7 @@ fn runtime_profile(job: &JobDraft) -> Result<crate::RuntimeProfile, String> {
     }
 }
 
-fn job_context_summary(job: &JobDraft) -> String {
+fn job_context_summary(job: &JobDraft, preview_only: bool) -> String {
     let subject = if job.quick_task.is_some() {
         format!("Quick task: {}", job_task_label(job))
     } else {
@@ -1103,8 +1097,8 @@ fn job_context_summary(job: &JobDraft) -> String {
         subject,
         format!("Target game: {}", game_label(job.target_game)),
         job.scope.summary(),
-        if job.dry_run {
-            "Action: dry run; no files will be changed.".to_owned()
+        if preview_only {
+            "Action: preview; no files will be changed.".to_owned()
         } else {
             "Action: run; processing may modify or remove files.".to_owned()
         },
@@ -1215,19 +1209,34 @@ fn launch_preview(
     let quick_task = job.quick_task;
     window.set_included_mods_summary(job.scope.summary().into());
     window.set_busy(true);
-    window.set_status_message("Building the preview…".into());
+    window.set_status_message("Starting read-only preview…".into());
     workflow_window.set_busy(true);
     workflow_window.set_in_run(false);
     workflow_window.set_progress_fraction(0.0);
-    workflow_window.set_run_context_summary(job_context_summary(&job).into());
+    workflow_window.set_preview_summary("Scanning selected mod folder(s)…".into());
     workflow_window
-        .set_status_message(format!("Building the {} preview…", job_task_label(&job)).into());
+        .set_preview_details("Read-only preview in progress. No files will be changed.".into());
+    workflow_window.set_processing_summary("Building the processing plan…".into());
+    workflow_window.set_rule_impact_summary("Rule impact will appear after the scan.".into());
+    workflow_window.set_impact_summary("No files will be changed by Preview.".into());
+    workflow_window.set_selected_rule_summary("Rule examples will appear after the scan.".into());
+    workflow_window.set_example_paths(ModelRc::new(VecModel::from(Vec::<SharedString>::new())));
+    workflow_window.set_run_context_summary(job_context_summary(&job, true).into());
+    workflow_window.set_status_message("Scanning files for a read-only preview…".into());
+    window.set_rule_impact_summary("Building preview…".into());
     if show_workflow_window {
         let _ = workflow_window.show();
     }
     let sender = sender.clone();
     thread::spawn(move || {
-        let result = manager::preview_job(&input_paths, &runtime_profile, quick_task);
+        let result = manager::preview_job_with_progress(
+            &input_paths,
+            &runtime_profile,
+            quick_task,
+            |progress| {
+                let _ = sender.send(UiEvent::PreviewProgress(progress));
+            },
+        );
         let _ = sender.send(UiEvent::PreviewFinished(result));
     });
 }
@@ -1261,7 +1270,6 @@ fn launch_run(window: &MainWindow, workflow_window: &WorkflowWindow, sender: &Se
         }
     };
     if job.quick_task == Some(QuickTask::CreateBsa)
-        && !job.dry_run
         && job.operations.remove_packed_files
         && message_box_yes_no(
             "Remove packed source files?",
@@ -1302,14 +1310,29 @@ fn launch_run(window: &MainWindow, workflow_window: &WorkflowWindow, sender: &Se
     workflow_window.set_busy(true);
     workflow_window.set_in_run(false);
     workflow_window.set_progress_fraction(0.0);
-    workflow_window.set_run_context_summary(job_context_summary(&job).into());
+    workflow_window.set_run_context_summary(job_context_summary(&job, false).into());
+    workflow_window.set_preview_summary("Rechecking the selected files…".into());
+    workflow_window.set_preview_details(
+        "Read-only review in progress. No files will be changed until you confirm Run.".into(),
+    );
     workflow_window
         .set_processing_summary("Checking the final processing plan before confirmation…".into());
+    workflow_window.set_rule_impact_summary("Rule impact will appear after the scan.".into());
+    workflow_window.set_impact_summary("No files will be changed during this review.".into());
+    workflow_window.set_selected_rule_summary("Rule examples will appear after the scan.".into());
+    workflow_window.set_example_paths(ModelRc::new(VecModel::from(Vec::<SharedString>::new())));
     workflow_window.set_status_message("Reviewing the final run plan…".into());
     let _ = workflow_window.show();
     let sender = sender.clone();
     thread::spawn(move || {
-        let result = manager::preview_job(&input_paths, &runtime_profile, quick_task);
+        let result = manager::preview_job_with_progress(
+            &input_paths,
+            &runtime_profile,
+            quick_task,
+            |progress| {
+                let _ = sender.send(UiEvent::PreviewProgress(progress));
+            },
+        );
         let _ = sender.send(UiEvent::RunPreviewReady {
             result: Box::new(result),
             job,
@@ -1523,9 +1546,42 @@ fn handle_events(
             return;
         };
         match event {
+            UiEvent::PreviewProgress(progress) => {
+                let mod_count = progress.mod_count.max(1);
+                let mod_progress = if progress.total == 0 {
+                    0.0
+                } else {
+                    progress.current.saturating_sub(1) as f32 / progress.total as f32
+                };
+                let fraction = if progress.total == 0 {
+                    progress.mod_index.saturating_sub(1) as f32 / mod_count as f32
+                } else {
+                    (progress.mod_index.saturating_sub(1) as f32 + mod_progress) / mod_count as f32
+                }
+                .clamp(0.0, 1.0);
+                workflow_window.set_progress_fraction(fraction);
+                let message = if progress.total == 0 {
+                    format!(
+                        "Scanning mod {}/{} — {}",
+                        progress.mod_index, mod_count, progress.mod_path
+                    )
+                } else {
+                    format!(
+                        "Previewing mod {}/{} · {}/{} — {}",
+                        progress.mod_index,
+                        mod_count,
+                        progress.current,
+                        progress.total,
+                        progress.path
+                    )
+                };
+                workflow_window.set_status_message(message.clone().into());
+                window.set_status_message(message.into());
+            }
             UiEvent::PreviewFinished(Ok(preview)) => {
                 update_preview_windows(&window, workflow_window, &preview);
                 *state.current_preview.borrow_mut() = Some(preview);
+                workflow_window.set_progress_fraction(1.0);
                 window.set_busy(false);
                 workflow_window.set_busy(false);
                 workflow_window.set_in_run(false);
@@ -1534,8 +1590,11 @@ fn handle_events(
                     .set_status_message("Preview updated from CAO's processing rules.".into());
             }
             UiEvent::PreviewFinished(Err(error)) => {
+                workflow_window.set_preview_summary("Preview failed.".into());
+                workflow_window.set_preview_details(error.clone().into());
                 workflow_window.set_processing_summary(format!("Preview failed: {error}").into());
                 workflow_window.set_status_message("Preview failed; no files were changed.".into());
+                workflow_window.set_progress_fraction(0.0);
                 workflow_window.set_busy(false);
                 workflow_window.set_in_run(false);
                 window.set_busy(false);
@@ -1545,6 +1604,8 @@ fn handle_events(
                 let Err(error) = *result else {
                     unreachable!("checked the final preview error above")
                 };
+                workflow_window.set_preview_summary("Final preview failed.".into());
+                workflow_window.set_preview_details(error.clone().into());
                 workflow_window
                     .set_processing_summary(format!("Run was not started: {error}").into());
                 workflow_window
@@ -1565,6 +1626,7 @@ fn handle_events(
                 };
                 update_preview_windows(&window, workflow_window, &preview);
                 *state.current_preview.borrow_mut() = Some(preview.clone());
+                workflow_window.set_progress_fraction(1.0);
                 workflow_window.set_busy(false);
                 workflow_window
                     .set_status_message("Review the final plan before processing.".into());
@@ -1600,11 +1662,7 @@ fn handle_events(
                     subject,
                     game_label(job.target_game),
                     job.scope.summary(),
-                    if job.dry_run {
-                        "Dry run (no writes)"
-                    } else {
-                        "Apply changes"
-                    },
+                    "Apply changes",
                     operations,
                     size_limit,
                     preview.file_summary(),
@@ -1812,7 +1870,6 @@ pub(super) fn run() -> Result<(), String> {
     } else {
         "One mod".into()
     });
-    window.set_dry_run(run_context.dry_run);
     if preferences.workspace == Workspace::Customize {
         restore_rule_context(&window, &preferences.selected_pattern)?;
     } else {
@@ -2281,17 +2338,6 @@ pub(super) fn run() -> Result<(), String> {
     window.on_scope_changed(move |_| {
         if let Some(window) = scope_window.upgrade() {
             update_scope_summary(&window);
-        }
-    });
-
-    let dry_run_window = window.as_weak();
-    window.on_dry_run_changed(move |dry_run| {
-        if let Some(window) = dry_run_window.upgrade() {
-            window.set_status_message(if dry_run {
-                "Dry run is enabled; Run will report planned work without changing files.".into()
-            } else {
-                "Dry run is disabled; Run may change files and archives.".into()
-            });
         }
     });
 

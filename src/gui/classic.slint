@@ -89,7 +89,6 @@ component RunContextControls inherits Rectangle {
     in-out property <bool> several-mods: false;
     in-out property <[ModFolderChoice]> mod-folder-options: [];
     in-out property <string> included-mods-summary: "Choose an input folder first.";
-    in-out property <bool> dry-run: false;
     in-out property <bool> busy: false;
     in property <color> primary-text-color: #edf1f5;
     in property <color> secondary-text-color: #aab6c4;
@@ -104,7 +103,6 @@ component RunContextControls inherits Rectangle {
     callback scope-mode-changed(string);
     callback scope-changed(bool);
     callback mod-folder-toggled(string);
-    callback dry-run-changed(bool);
     callback configuration-changed();
 
     background: transparent;
@@ -141,12 +139,6 @@ component RunContextControls inherits Rectangle {
                 selected(value) => { root.scope-mode-changed(value); root.configuration-changed(); }
             }
             Text { text: root.included-mods-summary; color: root.secondary-text-color; vertical-alignment: center; horizontal-stretch: 1; wrap: word-wrap; }
-            CheckBox {
-                text: "Dry run";
-                checked <=> root.dry-run;
-                enabled: !root.busy;
-                toggled => { root.dry-run-changed(root.dry-run); root.configuration-changed(); }
-            }
             Button { text: "Preview"; enabled: !root.busy; clicked => { root.preview-job(); } }
             Button {
                 text: root.busy ? "Workflow…" : "Run";
@@ -203,7 +195,6 @@ export component MainWindow inherits Window {
     in-out property <string> scope-mode: "One mod";
     in-out property <string> settings-context: "Everything else (default)";
     in-out property <string> active-tab: "overview";
-    in-out property <bool> dry-run: false;
     in-out property <bool> include-meshes: true;
     in-out property <bool> include-textures: true;
     in-out property <bool> include-animations: true;
@@ -290,7 +281,6 @@ export component MainWindow inherits Window {
     callback quick-remove-packed-files-changed(bool);
     callback archive-operation-changed(string);
     callback dark-theme-changed(bool);
-    callback dry-run-changed(bool);
     callback remove-packed-files-changed(bool);
     callback scope-changed(bool);
     callback scope-mode-changed(string);
@@ -378,7 +368,6 @@ export component MainWindow inherits Window {
                         several-mods <=> root.several-mods;
                         mod-folder-options <=> root.mod-folder-options;
                         included-mods-summary <=> root.included-mods-summary;
-                        dry-run <=> root.dry-run;
                         busy <=> root.busy;
                         primary-text-color: root.primary-text-color;
                         secondary-text-color: root.secondary-text-color;
@@ -391,7 +380,6 @@ export component MainWindow inherits Window {
                         scope-mode-changed(value) => { root.scope-mode-changed(value); }
                         scope-changed(value) => { root.scope-changed(value); }
                         mod-folder-toggled(path) => { root.mod-folder-toggled(path); }
-                        dry-run-changed(value) => { root.dry-run-changed(value); }
                         configuration-changed => { root.configuration-changed(); }
                     }
                     Text { text: "Quick tasks"; color: root.primary-text-color; font-size: 17px; font-weight: 700; }
@@ -478,7 +466,6 @@ export component MainWindow inherits Window {
                     several-mods <=> root.several-mods;
                     mod-folder-options <=> root.mod-folder-options;
                     included-mods-summary <=> root.included-mods-summary;
-                    dry-run <=> root.dry-run;
                     busy <=> root.busy;
                     primary-text-color: root.primary-text-color;
                     secondary-text-color: root.secondary-text-color;
@@ -491,7 +478,6 @@ export component MainWindow inherits Window {
                     scope-mode-changed(value) => { root.scope-mode-changed(value); }
                     scope-changed(value) => { root.scope-changed(value); }
                     mod-folder-toggled(path) => { root.mod-folder-toggled(path); }
-                    dry-run-changed(value) => { root.dry-run-changed(value); }
                     configuration-changed => { root.configuration-changed(); }
                 }
 

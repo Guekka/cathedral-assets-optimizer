@@ -319,6 +319,16 @@ pub(super) struct JobPreview {
     pub(super) processing: ProcessingPreview,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct PreviewProgress {
+    pub(super) mod_index: usize,
+    pub(super) mod_count: usize,
+    pub(super) current: usize,
+    pub(super) total: usize,
+    pub(super) mod_path: String,
+    pub(super) path: String,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum RunStage {
     Preparing,
@@ -1601,10 +1611,20 @@ fn record_asset_preview(
     }
 }
 
+#[cfg(test)]
 pub(super) fn preview_job(
     inputs: &[PathBuf],
     profile: &RuntimeProfile,
+    quick_task: Option<QuickTask>,
+) -> Result<JobPreview, String> {
+    preview_job_with_progress(inputs, profile, quick_task, |_| {})
+}
+
+pub(super) fn preview_job_with_progress(
+    inputs: &[PathBuf],
+    profile: &RuntimeProfile,
     _quick_task: Option<QuickTask>,
+    mut on_progress: impl FnMut(PreviewProgress),
 ) -> Result<JobPreview, String> {
     if inputs.is_empty() {
         return Err("Choose at least one mod folder before previewing.".to_owned());
@@ -1622,10 +1642,19 @@ pub(super) fn preview_job(
         .files
         .rule_impacts
         .resize_with(rules.len(), RuleImpact::default);
-    for root in inputs {
+    for (mod_index, root) in inputs.iter().enumerate() {
         if !root.is_dir() {
             return Err(format!("Input folder does not exist: {}", root.display()));
         }
+        let mod_path = root.display().to_string();
+        on_progress(PreviewProgress {
+            mod_index: mod_index + 1,
+            mod_count: inputs.len(),
+            current: 0,
+            total: 0,
+            mod_path: mod_path.clone(),
+            path: mod_path.clone(),
+        });
         preview.files.included_mods.push(root.display().to_string());
         let pack_preview = if profile.bsa_operation == 1 {
             Some(
@@ -1658,9 +1687,29 @@ pub(super) fn preview_job(
         let mut paths = Vec::new();
         collect_files(root, &mut paths)
             .map_err(|error| format!("failed to scan {}: {error}", root.display()))?;
+        let total_paths = paths.len();
+        on_progress(PreviewProgress {
+            mod_index: mod_index + 1,
+            mod_count: inputs.len(),
+            current: 0,
+            total: total_paths,
+            mod_path: mod_path.clone(),
+            path: mod_path.clone(),
+        });
         let mut existing_extraction_skips = 0;
 
-        for path in paths {
+        for (path_index, path) in paths.into_iter().enumerate() {
+            let current = path_index + 1;
+            if current == 1 || current == total_paths || current % 64 == 0 {
+                on_progress(PreviewProgress {
+                    mod_index: mod_index + 1,
+                    mod_count: inputs.len(),
+                    current,
+                    total: total_paths,
+                    mod_path: mod_path.clone(),
+                    path: path.display().to_string(),
+                });
+            }
             preview.files.total_files += 1;
             if is_archive(&path, &bsa_settings) {
                 preview.files.archive_count += 1;

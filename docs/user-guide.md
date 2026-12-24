@@ -10,20 +10,20 @@ recommended Skyrim asset preparation plus BSA extraction and creation. **Customi
 profiles, operation settings, file rules, and the profile manager. Quick tasks use a separate Skyrim
 LE/SSE target-game selector; Customize uses the selected profile's game.
 
-Input path, one/several-mod scope, and dry-run state are shared across profiles. For several mods,
-choose a parent folder and CAO includes the checked direct child folders. The selected profile keeps
-reusable operation and file-rule settings; changing profiles does not replace the input path or scope.
+Input path and one/several-mod scope are shared across profiles. For several mods, choose a parent
+folder and CAO includes the checked direct child folders. The selected profile keeps reusable
+operation and file-rule settings; changing profiles does not replace the input path or scope.
 
 CAO shows two different previews:
 
 - **File preview:** counts supported files and examples, and explains the first matching file rule.
 - **Processing preview:** lists planned processing actions and side effects without changing files.
 
-Use **Preview** to inspect planned operations without writing files. The shared **Dry run** setting
-also makes **Run** report planned work without changing files. **Run** shows a final review of the task,
-selected folders, settings, and side effects before starting. The separate preview/progress window can
-be reopened from the main window while a job is busy; **Stop run** asks CAO to finish the current file
-or archive safely, then reports partial results.
+Use **Preview** to inspect planned operations without writing files. The preview/progress window opens
+immediately and builds the read-only simulation in the background, showing scan progress as it works.
+**Run** applies changes after showing a final review of the task, selected folders, settings, and side
+effects. The separate preview/progress window can be reopened from the main window while a job is busy;
+**Stop run** asks CAO to finish the current file or archive safely, then reports partial results.
 
 The Customize BSA settings include a per-profile maximum archive size in MiB. Zero uses the selected
 game's default. Archives are verified before loose source files are removed or override markers are
@@ -69,8 +69,9 @@ The profile uses CAO's existing JSON format. It includes fields such as `target_
 `optimization_mode`, and `dry_run` remain accepted for compatibility. A JSON profile can be edited
 directly with a text editor. See [patterns](patterns.md) for rule ordering and matching.
 
-Use `dry_run: true` in a JSON profile to log planned operations without writing optimized assets. The
-desktop Preview button also performs a read-only preview. Neither is a backup.
+For command-line processing, use `dry_run: true` in a JSON profile to report planned operations without
+writing optimized assets. Desktop **Preview** is always read-only; **Run** is the action that applies
+changes. Neither is a backup.
 
 ## BSA operations
 

@@ -811,8 +811,14 @@ mod tests {
         second.pattern = "*.dds".to_owned();
         profile.per_file_settings = vec![first, second];
 
-        let preview = manager::preview_job(&[directory.path().to_path_buf()], &profile, None)
-            .expect("build file and processing preview");
+        let mut progress = Vec::new();
+        let preview = manager::preview_job_with_progress(
+            &[directory.path().to_path_buf()],
+            &profile,
+            None,
+            |update| progress.push(update),
+        )
+        .expect("build file and processing preview");
         assert_eq!(preview.files.texture_files, 1);
         assert_eq!(preview.files.examples.len(), 1);
         assert_eq!(preview.files.examples[0].rule.number, Some(1));
@@ -824,6 +830,11 @@ mod tests {
             preview.files.examples[0].handling,
             manager::AssetHandling::Disabled
         ));
+        assert!(progress.iter().any(|update| {
+            update.current == 1
+                && update.total == 1
+                && update.path == texture_path.display().to_string()
+        }));
         assert_eq!(fs::read(&texture_path).unwrap(), original);
     }
 
