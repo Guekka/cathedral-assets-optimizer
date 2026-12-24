@@ -5,9 +5,10 @@ It optimizes supported meshes, textures, and animations, and creates or extracts
 not a mod installer or a plugin-conversion tool.
 
 Launching without arguments opens the Slint desktop workflow. The **Quick tasks** workspace offers
-recommended Skyrim preparation and BSA extraction/creation; **Customize** exposes reusable profiles,
-operations, and ordered file rules. Input path and one/several-mod scope are shared across profiles.
-The separate profile manager and preview/progress window keep the main workspace focused. Preview is
+recommended Skyrim preparation and BSA extraction/creation; **Customize** exposes saved profile
+defaults. Ordered file rules remain available through profile JSON. Input path and scope are shared
+across profiles. The separate profile manager and preview/progress window keep the main workspace
+focused. Preview is
 read-only and is not a backup; a real run changes files in place.
 
 The existing command-line interface remains available with `--cli`; unused Qt UI resources and the

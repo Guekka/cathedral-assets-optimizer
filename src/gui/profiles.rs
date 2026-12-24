@@ -5,10 +5,6 @@ pub(super) fn save_profile(window: &MainWindow, profile_manager: &ProfileManager
         window.set_status_message(error.into());
         return;
     }
-    if let Err(error) = save_selected_rule_options(window) {
-        window.set_status_message(error.into());
-        return;
-    }
     let target_label = profile_manager.get_target_game().to_string();
     let target_game = match game_from_label(&target_label) {
         Some(game) => game,

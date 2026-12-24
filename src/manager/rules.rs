@@ -102,37 +102,6 @@ pub(super) fn resolved_rule_index(rules: &[CompiledRule], path: &Path) -> Option
     rule_index_for(rules, path).or_else(|| rules.len().checked_sub(1))
 }
 
-pub(super) fn record_rule_impact(rules: &[CompiledRule], path: &Path, impacts: &mut [RuleImpact]) {
-    let path_text = path.to_string_lossy().replace('\\', "/");
-    let normalized = canonical_path(path);
-    let mut first_match = None;
-
-    for (index, rule) in rules.iter().enumerate() {
-        if !rule.pattern.is_match(&normalized) {
-            continue;
-        }
-
-        let Some(impact) = impacts.get_mut(index) else {
-            continue;
-        };
-        impact.matching_files += 1;
-        if first_match.is_none() {
-            first_match = Some(index);
-        } else if impact.overridden_example_paths.len() < 3 {
-            impact.overridden_example_paths.push(path_text.clone());
-        }
-    }
-
-    if let Some(index) = first_match.or_else(|| rules.len().checked_sub(1))
-        && let Some(impact) = impacts.get_mut(index)
-    {
-        impact.applied_files += 1;
-        if impact.example_paths.len() < 3 {
-            impact.example_paths.push(path_text);
-        }
-    }
-}
-
 pub(super) fn rule_explanation(rules: &[CompiledRule], index: usize) -> RuleExplanation {
     let rule = &rules[index].settings;
     let (syntax, expression) = match rule.pattern_type {
@@ -186,68 +155,5 @@ pub(super) fn rule_text(rule: &RuleExplanation) -> String {
     match rule.number {
         Some(number) => format!("rule {number} ({syntax}: {})", rule.pattern),
         None => format!("default settings ({syntax}: {})", rule.pattern),
-    }
-}
-
-pub(super) fn explain_rule_for_path(
-    profile: &RuntimeProfile,
-    relative_path: &str,
-    selected_rule_index: Option<usize>,
-) -> Result<String, String> {
-    let normalized = relative_path.trim().replace('\\', "/");
-    if normalized.is_empty() {
-        return Err("Enter a relative file path to preview rule matching.".to_owned());
-    }
-    if Path::new(&normalized).is_absolute()
-        || (normalized.len() > 1 && normalized.as_bytes()[1] == b':')
-        || Path::new(&normalized)
-            .components()
-            .any(|component| component == std::path::Component::ParentDir)
-    {
-        return Err("Use a relative path that stays within the input folder.".to_owned());
-    }
-
-    let rules = compile_rules(profile.per_file_settings.clone())?;
-    let relative_path = Path::new(&normalized);
-    let matching = rules
-        .iter()
-        .enumerate()
-        .filter_map(|(index, rule)| {
-            rule.pattern
-                .is_match(&canonical_path(relative_path))
-                .then_some(index)
-        })
-        .collect::<Vec<_>>();
-    let default_index = rules
-        .len()
-        .checked_sub(1)
-        .ok_or_else(|| "No file rules or default settings are available.".to_owned())?;
-    let winner = matching.first().copied().unwrap_or(default_index);
-    let selected = selected_rule_index.unwrap_or(default_index);
-    let selected_rule = rules
-        .get(selected)
-        .ok_or_else(|| "The selected rule is no longer available.".to_owned())?;
-    if rules.get(winner).is_none() {
-        return Err("No matching rule or default settings are available.".to_owned());
-    }
-
-    if selected == winner {
-        Ok(format!(
-            "{} is the first matching rule and its settings apply.",
-            rule_text(&rule_explanation(&rules, selected))
-        ))
-    } else if selected_rule
-        .pattern
-        .is_match(&canonical_path(relative_path))
-    {
-        Ok(format!(
-            "This rule matches, but {} comes first and applies instead.",
-            rule_text(&rule_explanation(&rules, winner))
-        ))
-    } else {
-        Ok(format!(
-            "This rule does not match. {} applies instead.",
-            rule_text(&rule_explanation(&rules, winner))
-        ))
     }
 }

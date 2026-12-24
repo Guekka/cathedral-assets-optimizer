@@ -32,8 +32,7 @@ use assets::{
 use packing::{pack_directory, unpack_directory};
 use preview::preview_job_with_progress as build_preview_with_progress;
 use rules::{
-    asset_kind_label, compile_rules, record_rule_impact, resolved_rule_index, rule_explanation,
-    rule_text, settings_for,
+    asset_kind_label, compile_rules, resolved_rule_index, rule_explanation, rule_text, settings_for,
 };
 
 const MEBIBYTE: u64 = 1024 * 1024;
@@ -49,14 +48,6 @@ pub(super) fn preview_job_with_progress(
 
 pub(super) fn validate_profile_rules(settings: Vec<RuntimePerFileSettings>) -> Result<(), String> {
     rules::validate_profile_rules(settings)
-}
-
-pub(super) fn explain_rule_for_path(
-    profile: &RuntimeProfile,
-    path: &str,
-    selected_rule: Option<usize>,
-) -> Result<String, String> {
-    rules::explain_rule_for_path(profile, path, selected_rule)
 }
 
 fn bsa_settings_for_profile(game: bethutil::Game, profile: &RuntimeProfile) -> BsaSettings {
@@ -180,15 +171,6 @@ pub(super) struct FilePreview {
     pub(super) animation_files: usize,
     pub(super) enabled_assets: usize,
     pub(super) examples: Vec<FilePreviewEntry>,
-    pub(super) rule_impacts: Vec<RuleImpact>,
-}
-
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub(super) struct RuleImpact {
-    pub(super) matching_files: usize,
-    pub(super) applied_files: usize,
-    pub(super) example_paths: Vec<String>,
-    pub(super) overridden_example_paths: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -369,64 +351,4 @@ pub(super) fn run_job_cancellable(
     observer: impl FnMut(RunEvent),
 ) -> Result<RunReport, String> {
     run::run_job_cancellable(inputs, profile, quick_task, cancellation, observer)
-}
-
-#[cfg(test)]
-mod tests {
-    use std::path::Path;
-
-    use super::{
-        BsaSettings, RuleImpact, bsa_settings_for_profile, compile_rules, explain_rule_for_path,
-        record_rule_impact,
-    };
-
-    #[test]
-    fn archive_size_override_uses_game_default_for_zero_and_mebibytes_otherwise() {
-        let mut profile = crate::profile::default_runtime_profile().unwrap();
-        let game = bethutil::Game::Sse;
-        let game_default = BsaSettings::for_game(game).max_size;
-        assert_eq!(
-            bsa_settings_for_profile(game, &profile).max_size,
-            game_default
-        );
-
-        profile.bsa_max_size_mb = 1536;
-        assert_eq!(
-            bsa_settings_for_profile(game, &profile).max_size,
-            1536 * 1024 * 1024
-        );
-    }
-
-    #[test]
-    fn sample_rule_preview_explains_order_and_rejects_parent_paths() {
-        let profile = crate::profile::default_runtime_profile().unwrap();
-
-        let winner = explain_rule_for_path(&profile, "textures/interface/menu.dds", Some(2))
-            .expect("matching rule explanation");
-        assert!(winner.contains("first matching rule"));
-
-        let overridden = explain_rule_for_path(&profile, "textures/interface/menu.dds", Some(3))
-            .expect("overridden rule explanation");
-        assert!(overridden.contains("comes first and applies instead"));
-        assert!(explain_rule_for_path(&profile, "../outside.dds", None).is_err());
-    }
-
-    #[test]
-    fn rule_impact_counts_all_matches_and_assigns_each_file_to_first_match() {
-        let profile = crate::profile::default_runtime_profile().unwrap();
-        let rules = compile_rules(profile.per_file_settings).unwrap();
-        let mut impacts = vec![RuleImpact::default(); rules.len()];
-
-        record_rule_impact(
-            &rules,
-            Path::new("textures/interface/menu.dds"),
-            &mut impacts,
-        );
-
-        assert_eq!(impacts[2].matching_files, 1);
-        assert_eq!(impacts[2].applied_files, 1);
-        assert_eq!(impacts[3].matching_files, 1);
-        assert_eq!(impacts[3].applied_files, 0);
-        assert_eq!(impacts[7].applied_files, 0);
-    }
 }

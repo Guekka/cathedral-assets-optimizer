@@ -20,7 +20,7 @@ use crate::{
     logger, manager,
     profile::{
         self, ArchiveJobOperation, AssetOperation, Game, GuiPreferences, GuiTheme, JobOperations,
-        OptimizationMode, QuickTask, RuleMove, TextureResizeOptions, Workspace,
+        OptimizationMode, QuickTask, TextureResizeOptions, Workspace,
     },
 };
 
@@ -41,11 +41,7 @@ use profiles::{
     choose_folder, delete_profile, export_profile, import_profile, open_external_url,
     open_local_path, save_profile,
 };
-use rules::{
-    add_rule, delete_selected_rule, edit_selected_rule, move_selected_rule, refresh_rules,
-    rule_impact_summary, save_selected_rule_options, select_rule, selected_rule,
-    selected_rule_index, set_rule_list_with_impact, show_selected_rule, update_sample_rule_preview,
-};
+use rules::{refresh_rules, show_selected_rule};
 
 const DEFAULT_RULE_CONTEXT: &str = "Everything else (default)";
 const DOCUMENTATION_URL: &str = "https://www.nexusmods.com/skyrimspecialedition/mods/23316";
@@ -142,10 +138,7 @@ fn update_preview_windows(
     workflow_window: &WorkflowWindow,
     preview: &manager::JobPreview,
 ) {
-    let impact = rule_impact_summary(preview, selected_rule_index(main_window));
-    if main_window.get_workspace() == "Customize" {
-        set_rule_list_with_impact(main_window, preview);
-    }
+    let impact = "First matching rule wins; profile defaults apply last.".to_owned();
     main_window.set_rule_impact_summary(impact.clone().into());
     workflow_window.set_preview_summary(preview.file_summary().into());
     workflow_window.set_preview_details(preview.file_details().into());
@@ -183,13 +176,7 @@ fn gui_preferences_from_window(window: &MainWindow) -> Result<GuiPreferences, St
     let target_label = window.get_quick_target_game().to_string();
     let quick_target_game = game_from_label(&target_label)
         .ok_or_else(|| format!("Unsupported quick-task game: {target_label}"))?;
-    let selected_pattern = if workspace != Workspace::Customize {
-        profile::gui_preferences_for_gui()?.selected_pattern
-    } else if window.get_selected_rule().is_empty() {
-        "*".to_owned()
-    } else {
-        selected_rule(window)?.1.pattern
-    };
+    let selected_pattern = profile::gui_preferences_for_gui()?.selected_pattern;
     Ok(GuiPreferences {
         workspace,
         quick_target_game,
@@ -219,20 +206,8 @@ fn save_run_context(window: &MainWindow) -> Result<(), String> {
     profile::save_run_context_for_gui(run_context)
 }
 
-fn restore_rule_context(window: &MainWindow, pattern: &str) -> Result<(), String> {
-    if pattern.is_empty() || pattern == "*" {
-        return show_selected_rule(window, DEFAULT_RULE_CONTEXT);
-    }
-    let rules = profile::file_rules_for_gui(window.get_profile_name().as_str())?;
-    if let Some((index, rule)) = rules
-        .iter()
-        .enumerate()
-        .find(|(_, rule)| rule.pattern == pattern)
-    {
-        select_rule(window, index, rule)
-    } else {
-        show_selected_rule(window, DEFAULT_RULE_CONTEXT)
-    }
+fn restore_rule_context(window: &MainWindow, _: &str) -> Result<(), String> {
+    show_selected_rule(window, DEFAULT_RULE_CONTEXT)
 }
 
 fn activate_workspace(window: &MainWindow, label: &str) -> Result<(), String> {
@@ -293,5 +268,4 @@ fn apply_profile_defaults(window: &MainWindow, name: &str) -> Result<(), String>
 mod app;
 mod lifecycle_callbacks;
 mod main_callbacks;
-mod rule_callbacks;
 pub(super) use app::run;

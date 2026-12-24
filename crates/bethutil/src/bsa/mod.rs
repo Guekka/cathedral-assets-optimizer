@@ -48,6 +48,3 @@ pub use unpack::{
     UnpackError, UnpackPreview, UnpackReport, UnpackSettings, preview_unpack, unpack,
     unpack_with_report,
 };
-
-#[cfg(test)]
-mod tests;

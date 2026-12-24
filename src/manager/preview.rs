@@ -14,11 +14,6 @@ fn record_asset_preview(
     pack_selection: Option<PackSelection>,
     accumulator: &mut PreviewAccumulator<'_>,
 ) {
-    record_rule_impact(
-        accumulator.rules,
-        relative_path,
-        &mut accumulator.files.rule_impacts,
-    );
     let Some(rule_index) = resolved_rule_index(accumulator.rules, relative_path) else {
         accumulator.processing.issues.push(PreviewIssue {
             path: Some(display_path.clone()),
@@ -112,10 +107,6 @@ pub(super) fn preview_job_with_progress(
     }
 
     let mut preview = JobPreview::default();
-    preview
-        .files
-        .rule_impacts
-        .resize_with(rules.len(), RuleImpact::default);
     for (mod_index, root) in inputs.iter().enumerate() {
         if !root.is_dir() {
             return Err(format!("Input folder does not exist: {}", root.display()));
