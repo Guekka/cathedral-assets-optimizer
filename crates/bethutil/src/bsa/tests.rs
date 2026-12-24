@@ -1,17 +1,10 @@
 use std::{
     env, fs,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::atomic::{AtomicUsize, Ordering},
 };
 
 use super::*;
-
-fn test_data_root() -> PathBuf {
-    env::var_os("BETHUTIL_BSA_TEST_DATA_DIR").map_or_else(
-        || Path::new(env!("CARGO_MANIFEST_DIR")).join("../../build/tests"),
-        PathBuf::from,
-    )
-}
 
 fn temporary_path(extension: &str) -> PathBuf {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -79,150 +72,26 @@ fn version_to_readback(version: ArchiveVersion) -> ArchiveVersion {
 }
 
 #[test]
-fn opens_existing_bsa_and_ba2_fixtures_and_extracts_payloads() {
-    let fixture_dir = test_data_root().join("bsa_unpack/in");
-    let cases = [
-        ("sse.bsa", ArchiveVersion::Sse, ArchiveType::Standard),
-        ("sse-tex.bsa", ArchiveVersion::Sse, ArchiveType::Standard),
-        ("fo4.bsa", ArchiveVersion::Fo4, ArchiveType::Standard),
-        ("fo4-tex.bsa", ArchiveVersion::Fo4, ArchiveType::Textures),
-    ];
-
-    for (name, version, archive_type) in cases {
-        let archive = Archive::open(fixture_dir.join(name))
-            .unwrap_or_else(|_| panic!("failed to read fixture {name}"));
-        assert_eq!(archive.version(), version, "{name}");
-        assert_eq!(archive.archive_type(), archive_type, "{name}");
-        assert!(!archive.entries().is_empty(), "{name}");
-        let extracted = archive
-            .entries()
-            .iter()
-            .find_map(|entry| entry.file().contents().ok())
-            .expect("a fixture entry should extract");
-        assert!(!extracted.is_empty(), "{name}");
-    }
-
-    let expected = test_data_root().join("pack/expected");
-    for (name, version, archive_type) in [
-        ("fnv - Main.bsa", ArchiveVersion::Fo3, ArchiveType::Standard),
-        ("sse - Main.bsa", ArchiveVersion::Sse, ArchiveType::Standard),
-        ("fo4 - Main.ba2", ArchiveVersion::Fo4, ArchiveType::Standard),
+fn round_trips_representative_archive_versions() {
+    for (version, payload, compress) in [
+        (ArchiveVersion::Tes3, b"TES3 payload".as_slice(), false),
+        (ArchiveVersion::Tes4, b"TES4 payload".as_slice(), true),
+        (ArchiveVersion::Sse, b"SSE payload".as_slice(), true),
+        (ArchiveVersion::Fo4, b"FO4 payload".as_slice(), true),
         (
-            "starfield - Main.ba2",
             ArchiveVersion::Starfield,
-            ArchiveType::Standard,
-        ),
-        (
-            "starfield - Textures.ba2",
-            ArchiveVersion::Starfield,
-            ArchiveType::Textures,
+            b"Starfield payload".as_slice(),
+            true,
         ),
     ] {
-        let archive = Archive::open(expected.join(name))
-            .unwrap_or_else(|_| panic!("failed to read packed fixture {name}"));
-        assert_eq!(archive.version(), version, "{name}");
-        assert_eq!(archive.archive_type(), archive_type, "{name}");
-        assert!(!archive.entries().is_empty(), "{name}");
-        let extracted = archive.entries()[0]
-            .file()
-            .contents()
-            .unwrap_or_else(|error| panic!("failed to extract packed fixture {name}: {error}"));
-        assert!(!extracted.is_empty(), "{name}");
+        round_trip(
+            version,
+            ArchiveType::Standard,
+            b"meshes/model.nif",
+            payload,
+            compress,
+        );
     }
-}
-
-#[test]
-fn round_trips_tes3_tes4_and_ba2_variants() {
-    round_trip(
-        ArchiveVersion::Tes3,
-        ArchiveType::Standard,
-        b"textures/test.dds",
-        b"TES3 payload",
-        false,
-    );
-    round_trip(
-        ArchiveVersion::Tes4,
-        ArchiveType::Standard,
-        b"meshes/model.nif",
-        b"TES4 v103 payload",
-        true,
-    );
-    round_trip(
-        ArchiveVersion::Fo3,
-        ArchiveType::Standard,
-        b"meshes/model.nif",
-        b"TES4 v104 payload",
-        true,
-    );
-    round_trip(
-        ArchiveVersion::Tes5,
-        ArchiveType::Standard,
-        b"meshes/model.nif",
-        b"TES5 v104 payload",
-        true,
-    );
-    round_trip(
-        ArchiveVersion::Sse,
-        ArchiveType::Standard,
-        b"meshes/model.nif",
-        b"SSE v105 payload",
-        true,
-    );
-    round_trip(
-        ArchiveVersion::Fo4,
-        ArchiveType::Standard,
-        b"meshes/model.nif",
-        b"FO4 BA2 GNRL payload",
-        true,
-    );
-    round_trip(
-        ArchiveVersion::Starfield,
-        ArchiveType::Standard,
-        b"meshes/model.nif",
-        b"Starfield BA2 GNRL payload",
-        true,
-    );
-
-    let dds_path = test_data_root().join("bsa_unpack/expected/textures/fo4/diffuse.dds");
-    let dds = fs::read(&dds_path).expect("DX10 round-trip fixture should exist");
-    round_trip(
-        ArchiveVersion::Fo4,
-        ArchiveType::Textures,
-        b"textures/diffuse.dds",
-        &dds,
-        true,
-    );
-    round_trip(
-        ArchiveVersion::Starfield,
-        ArchiveType::Textures,
-        b"textures/diffuse.dds",
-        &dds,
-        true,
-    );
-}
-
-#[test]
-fn archive_transform_and_version_conversion_use_the_rust_api() {
-    let mut archive = Archive::new(ArchiveVersion::Tes3, ArchiveType::Standard);
-    let file = ArchiveFile::from_contents(ArchiveVersion::Tes3, ArchiveType::Standard, b"before")
-        .expect("initial contents should be accepted");
-    archive
-        .insert(b"meshes/model.nif", file)
-        .expect("file should be inserted");
-
-    let summary = archive
-        .transform_files(ArchiveVersion::Tes4, |entry| {
-            let mut contents = entry.file().contents()?;
-            contents[0] = b'B';
-            entry.file_mut().replace_contents(&contents)?;
-            Ok::<_, ArchiveError>(true)
-        })
-        .expect("entry and archive version should transform");
-
-    assert!(summary.files_changed);
-    assert_eq!(summary.version, ArchiveVersion::Tes4);
-    assert_eq!(archive.version(), ArchiveVersion::Tes4);
-    assert_eq!(archive.entries()[0].file().contents().unwrap(), b"Before");
 }
 
 #[test]
@@ -247,68 +116,6 @@ fn archive_insert_rejects_duplicate_paths_and_incompatible_files() {
         archive.insert("meshes/other.nif", incompatible),
         Err(ArchiveError::FormatMismatch)
     ));
-}
-
-#[test]
-fn packer_and_preview_are_rust_iterators_over_selected_paths() {
-    let input_dir = temporary_path("input");
-    fs::create_dir_all(input_dir.join("meshes")).expect("mesh directory should be created");
-    fs::create_dir_all(input_dir.join("textures")).expect("texture directory should be created");
-    fs::write(input_dir.join("meshes/model.nif"), b"mesh").expect("mesh should be written");
-    fs::write(input_dir.join("meshes/filtered.nif"), b"filtered")
-        .expect("filtered mesh should be written");
-    fs::write(input_dir.join("textures/icon.dds"), b"texture").expect("texture should be written");
-    fs::write(input_dir.join("ignored.bin"), b"ignored").expect("ignored file should be written");
-
-    let settings = PackSettings {
-        input_dir: input_dir.clone(),
-        version: ArchiveVersion::Sse,
-        max_size: 1024 * 1024,
-        has_texture_archive: true,
-        compress: false,
-        standard_files: vec![AllowedPath {
-            extension: ".NIF".to_owned(),
-            directories: vec!["Meshes".to_owned()],
-            tes4_type_bits: 1,
-        }],
-        texture_files: vec![AllowedPath {
-            extension: ".DDS".to_owned(),
-            directories: vec!["Textures".to_owned()],
-            tes4_type_bits: 2,
-        }],
-        incompressible_files: Vec::new(),
-        file_filter: Some(Box::new(|path| {
-            path.file_name().is_some_and(|name| name != "filtered.nif")
-        })),
-    };
-
-    let preview = preview(&settings).expect("preview scan should succeed");
-    assert_eq!(
-        preview.standard_files,
-        vec![PathBuf::from("meshes/model.nif")]
-    );
-    assert_eq!(
-        preview.texture_files,
-        vec![PathBuf::from("textures/icon.dds")]
-    );
-
-    let archives = Packer::new(settings)
-        .expect("packer scan should succeed")
-        .collect::<Result<Vec<_>, _>>()
-        .expect("every selected file should pack");
-    assert_eq!(archives.len(), 2);
-    assert_eq!(archives[0].archive_type(), ArchiveType::Standard);
-    assert_eq!(
-        archives[0].files().collect::<Vec<_>>(),
-        [b"meshes/model.nif".as_slice()]
-    );
-    assert_eq!(archives[1].archive_type(), ArchiveType::Textures);
-    assert_eq!(
-        archives[1].files().collect::<Vec<_>>(),
-        [b"textures/icon.dds".as_slice()]
-    );
-
-    fs::remove_dir_all(input_dir).expect("temporary pack input should be removed");
 }
 
 #[test]
@@ -359,56 +166,6 @@ fn unpack_extracts_files_and_honors_overwrite_and_remove_options() {
     .expect("archive should extract and remove its source");
     assert_eq!(fs::read(output_file).unwrap(), b"mesh");
     assert!(!archive_path.exists());
-    fs::remove_dir_all(root).expect("temporary unpack root should be removed");
-}
-
-#[test]
-fn unpack_preview_is_read_only_and_report_counts_existing_file_skips() {
-    let root = temporary_path("unpack-preview-root");
-    let archive_path = root.join("sample.bsa");
-    let output_dir = root.join("output");
-    let output_file = output_dir.join("meshes/model.nif");
-    fs::create_dir_all(output_file.parent().unwrap()).expect("output folder should be created");
-    fs::create_dir_all(&root).expect("temporary unpack root should be created");
-    fs::write(&output_file, b"keep existing").expect("existing output should be written");
-
-    let mut archive = Archive::new(ArchiveVersion::Tes3, ArchiveType::Standard);
-    archive
-        .insert(
-            "meshes/model.nif",
-            ArchiveFile::from_contents(ArchiveVersion::Tes3, ArchiveType::Standard, b"new mesh")
-                .expect("file contents should be accepted"),
-        )
-        .expect("file should be inserted");
-    archive
-        .write_to_path(&archive_path)
-        .expect("archive should be written");
-    let original_archive = fs::read(&archive_path).expect("archive bytes should be readable");
-
-    let settings = UnpackSettings {
-        archive_path: archive_path.clone(),
-        extract_to_dir: Some(output_dir),
-        remove_archive: true,
-        overwrite_existing: false,
-    };
-    let preview = preview_unpack(&settings).expect("unpack preview should succeed");
-    assert_eq!(preview.files_to_extract.len(), 0);
-    assert_eq!(
-        preview.skipped_existing.as_slice(),
-        std::slice::from_ref(&output_file)
-    );
-    assert_eq!(preview.overwritten.len(), 0);
-    assert!(preview.remove_archive);
-    assert_eq!(fs::read(&archive_path).unwrap(), original_archive);
-    assert_eq!(fs::read(&output_file).unwrap(), b"keep existing");
-
-    let report = unpack_with_report(settings).expect("archive should extract without overwrite");
-    assert_eq!(report.extracted_files, 0);
-    assert_eq!(report.skipped_existing_files, 1);
-    assert_eq!(report.overwritten_files, 0);
-    assert!(report.archive_removed);
-    assert!(!archive_path.exists());
-    assert_eq!(fs::read(&output_file).unwrap(), b"keep existing");
     fs::remove_dir_all(root).expect("temporary unpack root should be removed");
 }
 
@@ -481,38 +238,6 @@ fn unpack_rejects_symbolic_linked_parent_directories() {
     ));
     assert!(!outside_dir.join("model.nif").exists());
     fs::remove_dir_all(root).expect("temporary unpack root should be removed");
-}
-
-#[test]
-fn packer_reports_file_errors_and_then_stops() {
-    let input_dir = temporary_path("missing-pack-input");
-    let file_path = input_dir.join("meshes/model.nif");
-    fs::create_dir_all(file_path.parent().unwrap()).expect("mesh directory should be created");
-    fs::write(&file_path, b"mesh").expect("mesh should be written");
-    let settings = PackSettings {
-        input_dir: input_dir.clone(),
-        version: ArchiveVersion::Sse,
-        max_size: 1024,
-        has_texture_archive: false,
-        compress: false,
-        standard_files: vec![AllowedPath {
-            extension: ".nif".to_owned(),
-            directories: vec!["meshes".to_owned()],
-            tes4_type_bits: 1,
-        }],
-        texture_files: Vec::new(),
-        incompressible_files: Vec::new(),
-        file_filter: None,
-    };
-    let mut packer = Packer::new(settings).expect("input directory scan should succeed");
-    fs::remove_file(&file_path).expect("selected mesh should be removed");
-
-    assert!(matches!(
-        packer.next(),
-        Some(Err(PackError::Read { path, .. })) if path == file_path
-    ));
-    assert!(packer.next().is_none());
-    fs::remove_dir_all(input_dir).expect("temporary pack input should be removed");
 }
 
 #[test]

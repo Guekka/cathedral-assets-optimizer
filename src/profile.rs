@@ -25,21 +25,23 @@ pub(super) enum Game {
 }
 
 impl Game {
-    const fn code(self) -> u8 {
-        match self {
-            Self::Tes3 => 0,
-            Self::Tes4 => 1,
-            Self::Fnv => 2,
-            Self::Sle => 3,
-            Self::Sse => 4,
-            Self::Fo4 => 5,
-            Self::Starfield => 6,
-            Self::Custom => 7,
-        }
-    }
-
     const fn compress_by_default(self) -> bool {
         matches!(self, Self::Sse | Self::Fo4 | Self::Starfield)
+    }
+}
+
+impl From<Game> for bethutil::Game {
+    fn from(game: Game) -> Self {
+        match game {
+            Game::Tes3 => Self::Tes3,
+            Game::Tes4 => Self::Tes4,
+            Game::Fnv => Self::Fnv,
+            Game::Sle => Self::Sle,
+            Game::Sse => Self::Sse,
+            Game::Fo4 => Self::Fo4,
+            Game::Starfield => Self::Starfield,
+            Game::Custom => Self::Custom,
+        }
     }
 }
 
@@ -50,15 +52,6 @@ pub(super) enum OptimizationMode {
     SingleMod,
     #[serde(rename = "SeveralMods")]
     SeveralMods,
-}
-
-impl OptimizationMode {
-    const fn code(self) -> u8 {
-        match self {
-            Self::SingleMod => 0,
-            Self::SeveralMods => 1,
-        }
-    }
 }
 
 impl RunContext {
@@ -154,15 +147,6 @@ impl Default for RunContext {
 pub(super) enum BsaOperation {
     Create,
     Extract,
-}
-
-impl BsaOperation {
-    const fn code(self) -> u8 {
-        match self {
-            Self::Create => 1,
-            Self::Extract => 2,
-        }
-    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

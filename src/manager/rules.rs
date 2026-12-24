@@ -41,9 +41,9 @@ pub(super) fn compile_rules(
         .into_iter()
         .map(|settings| {
             let pattern = match settings.pattern_type {
-                0 => wildcard_regex(&settings.pattern),
-                1 => format!("^(?:{})$", settings.pattern),
-                2 => {
+                FilePatternKind::Glob => wildcard_regex(&settings.pattern),
+                FilePatternKind::RegularExpression => format!("^(?:{})$", settings.pattern),
+                FilePatternKind::FolderAndExtension => {
                     let folder = if settings.simple_folder.is_empty() {
                         "(?:.*/)?".to_owned()
                     } else {
@@ -59,7 +59,6 @@ pub(super) fn compile_rules(
                     };
                     format!("^{folder}{extension}")
                 }
-                other => return Err(format!("unknown file pattern type: {other}")),
             };
             let regex = RegexBuilder::new(&pattern)
                 .case_insensitive(true)
@@ -137,9 +136,11 @@ pub(super) fn record_rule_impact(rules: &[CompiledRule], path: &Path, impacts: &
 pub(super) fn rule_explanation(rules: &[CompiledRule], index: usize) -> RuleExplanation {
     let rule = &rules[index].settings;
     let (syntax, expression) = match rule.pattern_type {
-        0 => (PatternSyntax::Glob, rule.pattern.clone()),
-        1 => (PatternSyntax::RegularExpression, rule.pattern.clone()),
-        2 => {
+        FilePatternKind::Glob => (PatternSyntax::Glob, rule.pattern.clone()),
+        FilePatternKind::RegularExpression => {
+            (PatternSyntax::RegularExpression, rule.pattern.clone())
+        }
+        FilePatternKind::FolderAndExtension => {
             let folder = if rule.simple_folder.is_empty() {
                 "any folder".to_owned()
             } else {
@@ -155,7 +156,6 @@ pub(super) fn rule_explanation(rules: &[CompiledRule], index: usize) -> RuleExpl
                 format!("{folder}, {extension}"),
             )
         }
-        _ => (PatternSyntax::Glob, rule.pattern.clone()),
     };
     let expression = if rule.rule_name.is_empty() {
         expression

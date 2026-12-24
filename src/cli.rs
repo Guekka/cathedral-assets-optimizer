@@ -122,7 +122,7 @@ fn run_for_mod_paths(mod_paths: &[PathBuf], profile: RuntimeProfile) -> Result<(
             return Err(CliError::EmptyModPath);
         }
         let mut single_mod_profile = profile.clone();
-        single_mod_profile.optimization_mode = 0;
+        single_mod_profile.optimization_mode = profile::OptimizationMode::SingleMod;
         run_one(mod_path.clone(), single_mod_profile);
     }
     Ok(())

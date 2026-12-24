@@ -1,7 +1,10 @@
 use super::*;
 
 use super::settings::write_settings_file;
-use crate::{RuntimeMeshSettings, RuntimePerFileSettings, RuntimeProfile, RuntimeTextureSettings};
+use crate::{
+    OptimizationLevel, RuntimeMeshSettings, RuntimePerFileSettings, RuntimeProfile,
+    RuntimeTextureSettings,
+};
 use serde_json::json;
 
 impl TextureSettings {
@@ -19,38 +22,40 @@ impl TextureSettings {
     }
 
     pub(super) fn into_runtime(self) -> Result<RuntimeTextureSettings, String> {
-        let mut settings = RuntimeTextureSettings {
-            game: self.game.code(),
-            compress: self.compress,
-            mipmaps: self.mipmaps,
-            resize_kind: self.resize.index,
-            width: 0,
-            height: 0,
-            ratio: 0,
-            min_width: 0,
-            min_height: 0,
-            landscape_textures: self.landscape_textures,
-        };
-
-        match self.resize.index {
-            0 => {}
+        let resize = match self.resize.index {
+            0 => bethutil::texture::optimize::ResizeSpec::None,
             1 => {
                 let ratio: ResizeRatio = serde_json::from_value(self.resize.value)
                     .map_err(|error| format!("invalid texture resize ratio: {error}"))?;
-                settings.ratio = ratio.ratio;
-                settings.min_width = ratio.min.w;
-                settings.min_height = ratio.min.h;
+                bethutil::texture::optimize::ResizeSpec::Ratio(
+                    bethutil::texture::dimension::ResizeRatio {
+                        ratio: ratio.ratio,
+                        min: bethutil::texture::dimension::Dimension {
+                            w: ratio.min.w,
+                            h: ratio.min.h,
+                        },
+                    },
+                )
             }
             2 => {
-                let dimension: Dimension = serde_json::from_value(self.resize.value)
+                let size: Dimension = serde_json::from_value(self.resize.value)
                     .map_err(|error| format!("invalid texture resize dimensions: {error}"))?;
-                settings.width = dimension.w;
-                settings.height = dimension.h;
+                bethutil::texture::optimize::ResizeSpec::Target(
+                    bethutil::texture::dimension::Dimension {
+                        w: size.w,
+                        h: size.h,
+                    },
+                )
             }
             kind => return Err(format!("unknown texture resize kind: {kind}")),
-        }
-
-        Ok(settings)
+        };
+        Ok(RuntimeTextureSettings {
+            game: self.game.into(),
+            compress: self.compress,
+            mipmaps: self.mipmaps,
+            resize,
+            landscape_textures: self.landscape_textures,
+        })
     }
 }
 
@@ -121,7 +126,7 @@ pub(super) fn resize_variant(options: TextureResizeOptions) -> Result<ResizeVari
 impl NifSettings {
     pub(super) fn into_runtime(self) -> RuntimeMeshSettings {
         RuntimeMeshSettings {
-            target_game: self.target_game.code(),
+            target_game: self.target_game.into(),
             rename_referenced_textures: self.rename_referenced_textures,
             optimize: self.optimize,
             headpart_meshes: self.headpart_meshes,
@@ -149,14 +154,14 @@ impl PerFileSettings {
     }
 
     pub(super) fn into_runtime(self) -> Result<RuntimePerFileSettings, String> {
-        if self.pattern.pattern_type > 2 {
-            return Err(format!(
-                "unknown file pattern type: {}",
-                self.pattern.pattern_type
-            ));
-        }
+        let pattern_type = match self.pattern.pattern_type {
+            0 => FilePatternKind::Glob,
+            1 => FilePatternKind::RegularExpression,
+            2 => FilePatternKind::FolderAndExtension,
+            kind => return Err(format!("unknown file pattern type: {kind}")),
+        };
         let (simple_folder, simple_extension) =
-            if self.pattern.pattern_type == 2 {
+            if pattern_type == FilePatternKind::FolderAndExtension {
                 let folder =
                     self.pattern.folder.as_deref().ok_or_else(|| {
                         "simple file rules must include a folder field".to_owned()
@@ -181,16 +186,16 @@ impl PerFileSettings {
         Ok(RuntimePerFileSettings {
             pack: self.pack,
             pattern: self.pattern.pattern,
-            pattern_type: self.pattern.pattern_type,
+            pattern_type,
             rule_name: self.pattern.name,
             simple_folder,
             simple_extension,
-            tex_optimize: self.tex_optimize,
+            tex_optimize: OptimizationLevel::try_from(self.tex_optimize)?,
             tex: self.tex.into_runtime()?,
-            nif_optimize: self.nif_optimize,
+            nif_optimize: OptimizationLevel::try_from(self.nif_optimize)?,
             nif: self.nif.into_runtime(),
-            hkx_optimize: self.hkx_optimize,
-            hkx_target: self.hkx_target.code(),
+            hkx_optimize: OptimizationLevel::try_from(self.hkx_optimize)?,
+            hkx_target: self.hkx_target.into(),
         })
     }
 }
@@ -273,15 +278,19 @@ impl Profile {
         per_file_settings.push(self.base_per_file_settings.into_runtime()?);
 
         Ok(RuntimeProfile {
-            optimization_mode: self.optimization_mode.code(),
-            bsa_operation: self.bsa_operation.map_or(0, BsaOperation::code),
+            optimization_mode: self.optimization_mode,
+            bsa_operation: match self.bsa_operation {
+                Some(BsaOperation::Create) => ArchiveJobOperation::Create,
+                Some(BsaOperation::Extract) => ArchiveJobOperation::Extract,
+                None => ArchiveJobOperation::None,
+            },
             bsa_make_dummy_plugins: self.bsa_make_dummy_plugins,
             bsa_remove_files: self.bsa_remove_files,
             bsa_allow_compression: self.bsa_allow_compression,
             bsa_make_overrides: self.bsa_make_overrides,
             bsa_max_size_mb: self.bsa_max_size_mb,
             dry_run: self.dry_run,
-            target_game: self.target_game.code(),
+            target_game: self.target_game.into(),
             per_file_settings,
         })
     }
@@ -477,7 +486,7 @@ pub(crate) fn runtime_profile_for_job(
     apply_profile_operations(&mut profile, target_game, &operations)?;
     profile.dry_run = operations.dry_run;
     let mut runtime = profile.into_runtime()?;
-    runtime.optimization_mode = 0;
+    runtime.optimization_mode = OptimizationMode::SingleMod;
     Ok(runtime)
 }
 
@@ -489,7 +498,7 @@ pub(crate) fn runtime_profile_for_quick_task(
     apply_profile_operations(&mut profile, target_game, &operations)?;
     profile.dry_run = operations.dry_run;
     let mut runtime = profile.into_runtime()?;
-    runtime.optimization_mode = 0;
+    runtime.optimization_mode = OptimizationMode::SingleMod;
     Ok(runtime)
 }
 

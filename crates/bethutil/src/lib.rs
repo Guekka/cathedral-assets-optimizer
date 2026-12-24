@@ -3,7 +3,6 @@
 pub mod bsa;
 pub mod esp;
 pub mod hkx;
-pub mod modmanager;
 pub mod nif;
 
 pub mod common;

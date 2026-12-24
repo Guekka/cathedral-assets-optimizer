@@ -1,28 +1,5 @@
 use super::*;
 
-fn detect_manager(directory: &Path) -> io::Result<u8> {
-    if directory.join("ForceProcess.cao").exists() {
-        return Ok(2);
-    }
-    if directory.join("__vortex_staging_folder").exists() {
-        return Ok(0);
-    }
-    let mut checked_directories = 0;
-    for entry in fs::read_dir(directory)? {
-        let entry = entry?;
-        if !fs::metadata(entry.path())?.is_dir() {
-            continue;
-        }
-        if checked_directories == 10 {
-            break;
-        }
-        checked_directories += 1;
-        if entry.path().join("meta.ini").exists() {
-            return Ok(1);
-        }
-    }
-    Ok(3)
-}
 fn run_mod(
     root: &Path,
     profile: &mut RuntimeProfile,
@@ -44,12 +21,7 @@ fn run_mod(
     ) {
         add_plugin_info(root, profile, plan.bsa_settings)?;
     }
-    let archive_operation = match profile.bsa_operation {
-        0 => ArchiveJobOperation::None,
-        1 => ArchiveJobOperation::Create,
-        2 => ArchiveJobOperation::Extract,
-        other => return Err(format!("unknown BSA operation: {other}")),
-    };
+    let archive_operation = profile.bsa_operation;
     if archive_operation == ArchiveJobOperation::Extract {
         observer(RunEvent::StageChanged {
             mod_path: mod_path.clone(),
@@ -188,9 +160,7 @@ pub(super) fn run(input_path: PathBuf, mut profile: RuntimeProfile) -> Result<()
     let mut observer = |_| {};
     let cancellation = AtomicBool::new(false);
     let result = (|| {
-        let game = crate::game_from_code(profile.target_game)
-            .ok_or_else(|| format!("unknown target game: {}", profile.target_game))?;
-        let bsa_settings = bsa_settings_for_profile(game, &profile);
+        let bsa_settings = bsa_settings_for_profile(profile.target_game, &profile);
         let rules = compile_rules(profile.per_file_settings.clone())?;
         if rules.is_empty() {
             return Err("CAO run config must include a base per-file rule".to_owned());
@@ -202,16 +172,13 @@ pub(super) fn run(input_path: PathBuf, mut profile: RuntimeProfile) -> Result<()
             cancellation: &cancellation,
         };
         match profile.optimization_mode {
-            0 => run_mod(&input_path, &mut profile, &plan, &mut report, &mut observer),
-            1 => {
-                let manager = detect_manager(&input_path)
-                    .map_err(|error| format!("failed to detect mod manager: {error}"))?;
+            OptimizationMode::SingleMod => {
+                run_mod(&input_path, &mut profile, &plan, &mut report, &mut observer)
+            }
+            OptimizationMode::SeveralMods => {
                 log(
                     0,
-                    &format!(
-                        "Processing several mods in {} (manager {manager})",
-                        input_path.display()
-                    ),
+                    &format!("Processing several mods in {}", input_path.display()),
                 );
                 for entry in fs::read_dir(&input_path)
                     .map_err(|error| format!("failed to enumerate mod directories: {error}"))?
@@ -229,10 +196,6 @@ pub(super) fn run(input_path: PathBuf, mut profile: RuntimeProfile) -> Result<()
                 }
                 Ok(())
             }
-            _ => Err(format!(
-                "unknown CAO optimization mode: {}",
-                profile.optimization_mode
-            )),
         }
     })();
     log(
@@ -240,22 +203,6 @@ pub(super) fn run(input_path: PathBuf, mut profile: RuntimeProfile) -> Result<()
         &format!("Finished. Elapsed time: {}s", started.elapsed().as_secs()),
     );
     result
-}
-
-#[cfg(test)]
-pub(super) fn run_job(
-    inputs: &[PathBuf],
-    profile: RuntimeProfile,
-    quick_task: Option<QuickTask>,
-    observer: impl FnMut(RunEvent),
-) -> Result<RunReport, String> {
-    run_job_cancellable(
-        inputs,
-        profile,
-        quick_task,
-        Arc::new(AtomicBool::new(false)),
-        observer,
-    )
 }
 
 pub(super) fn run_job_cancellable(
@@ -268,9 +215,7 @@ pub(super) fn run_job_cancellable(
     if inputs.is_empty() {
         return Err("Choose at least one mod folder before processing.".to_owned());
     }
-    let game = crate::game_from_code(profile.target_game)
-        .ok_or_else(|| format!("unknown target game: {}", profile.target_game))?;
-    let bsa_settings = bsa_settings_for_profile(game, &profile);
+    let bsa_settings = bsa_settings_for_profile(profile.target_game, &profile);
     let rules = compile_rules(profile.per_file_settings.clone())?;
     if rules.is_empty() {
         return Err("CAO run config must include a base per-file rule".to_owned());
@@ -278,7 +223,7 @@ pub(super) fn run_job_cancellable(
 
     let started = std::time::Instant::now();
     let mut report = RunReport::default();
-    profile.optimization_mode = 0;
+    profile.optimization_mode = OptimizationMode::SingleMod;
     let plan = RunPlan {
         bsa_settings: &bsa_settings,
         rules: &rules,

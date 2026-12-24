@@ -1,10 +1,7 @@
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
-    },
+    sync::atomic::{AtomicUsize, Ordering},
 };
 
 use nifly::{
@@ -13,9 +10,10 @@ use nifly::{
 };
 
 use super::{
-    AssetKind, RuntimeMeshSettings, RuntimePerFileSettings, RuntimeProfile, RuntimeTextureSettings,
-    create_override, game_from_code, guess_file_type, manager, process_animation_data,
-    process_mesh_data, process_texture_data, remove_packed_files,
+    AssetKind, OptimizationLevel, RuntimeMeshSettings, RuntimePerFileSettings, RuntimeProfile,
+    RuntimeTextureSettings, guess_file_type, manager, process_animation_data, process_mesh_data,
+    process_texture_data,
+    profile::{ArchiveJobOperation, FilePatternKind, OptimizationMode},
 };
 
 struct TempDirectory(PathBuf);
@@ -44,14 +42,14 @@ impl Drop for TempDirectory {
 }
 
 fn runtime_profile(
-    bsa_operation: u8,
-    target_game: u8,
+    bsa_operation: ArchiveJobOperation,
+    target_game: bethutil::Game,
     remove_files: bool,
     make_overrides: bool,
     make_dummy_plugins: bool,
 ) -> RuntimeProfile {
     RuntimeProfile {
-        optimization_mode: 0,
+        optimization_mode: OptimizationMode::SingleMod,
         bsa_operation,
         bsa_make_dummy_plugins: make_dummy_plugins,
         bsa_remove_files: remove_files,
@@ -63,36 +61,29 @@ fn runtime_profile(
         per_file_settings: vec![RuntimePerFileSettings {
             pack: true,
             pattern: "*".to_owned(),
-            pattern_type: 0,
+            pattern_type: FilePatternKind::Glob,
             rule_name: String::new(),
             simple_folder: String::new(),
             simple_extension: String::new(),
-            tex_optimize: 0,
+            tex_optimize: OptimizationLevel::Disabled,
             tex: RuntimeTextureSettings {
                 game: target_game,
                 compress: false,
                 mipmaps: true,
-                resize_kind: 0,
-                width: 0,
-                height: 0,
-                ratio: 0,
-                min_width: 0,
-                min_height: 0,
+                resize: bethutil::texture::optimize::ResizeSpec::None,
                 landscape_textures: Vec::new(),
             },
-            nif_optimize: 0,
+            nif_optimize: OptimizationLevel::Disabled,
             nif: RuntimeMeshSettings {
                 target_game,
                 rename_referenced_textures: false,
                 optimize: false,
                 headpart_meshes: Vec::new(),
             },
-            hkx_optimize: 0,
+            hkx_optimize: OptimizationLevel::Disabled,
             hkx_target: target_game,
         }],
     }
 }
 
 mod assets;
-mod jobs;
-mod preview;

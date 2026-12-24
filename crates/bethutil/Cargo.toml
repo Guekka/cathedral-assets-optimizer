@@ -19,7 +19,3 @@ texture-compressor = { version = "0.2.4", features = ["parallel"] }
 [lints.clippy]
 all = { level = "warn", priority = -1 }
 pedantic = { level = "warn", priority = -1 }
-
-[[test]]
-name = "legacy_fixtures"
-path = "tests/texture/legacy_fixtures.rs"

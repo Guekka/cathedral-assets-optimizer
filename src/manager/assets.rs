@@ -13,7 +13,7 @@ pub(super) fn path_bytes(path: &Path) -> Vec<u8> {
 }
 
 #[derive(Debug)]
-pub(super) enum AssetResult {
+pub(crate) enum AssetResult {
     Skipped,
     NoWork,
     Planned {
@@ -33,88 +33,36 @@ pub(super) fn process_asset(
     dry_run: bool,
 ) -> Result<AssetResult, String> {
     let path_bytes = path_bytes(relative_path);
-    match crate::guess_file_type(&path_bytes) {
-        Some(crate::AssetKind::Mesh) => {
-            if settings.nif_optimize == 0 {
-                return Ok(AssetResult::Skipped);
-            }
-            let optimize_type = if dry_run { 1 } else { settings.nif_optimize };
-            let (status, steps, output) =
-                crate::process_mesh_data(&path_bytes, content, &settings.nif, optimize_type)?;
-            if status == b"dry_run" {
-                return Ok(AssetResult::Planned {
-                    kind: crate::AssetKind::Mesh,
-                    description: steps,
-                });
-            }
-            if status == b"no_work_required" {
-                return Ok(AssetResult::NoWork);
-            }
-            if status != b"processed" {
-                return Err(format!("unexpected mesh result status: {status:?}"));
-            }
-            Ok(AssetResult::Processed {
-                description: steps,
-                output,
-            })
+    let Some(kind) = crate::guess_file_type(&path_bytes) else {
+        return Ok(AssetResult::Skipped);
+    };
+    let level = match kind {
+        crate::AssetKind::Mesh => settings.nif_optimize,
+        crate::AssetKind::Texture => settings.tex_optimize,
+        crate::AssetKind::Animation => settings.hkx_optimize,
+    };
+    if !level.enabled() {
+        return Ok(AssetResult::Skipped);
+    }
+    let level = if dry_run {
+        crate::OptimizationLevel::Preview
+    } else {
+        level
+    };
+    match kind {
+        crate::AssetKind::Mesh => {
+            crate::process_mesh_data(&path_bytes, content, &settings.nif, level)
         }
-        Some(crate::AssetKind::Texture) => {
-            if settings.tex_optimize == 0 {
-                return Ok(AssetResult::Skipped);
-            }
-            let optimize_type = if dry_run { 1 } else { settings.tex_optimize };
-            let (status, steps, output) =
-                crate::process_texture_data(relative_path, content, &settings.tex, optimize_type)?;
-            if status == "dry_run" {
-                return Ok(AssetResult::Planned {
-                    kind: crate::AssetKind::Texture,
-                    description: steps,
-                });
-            }
-            if status == "no_work" {
-                return Ok(AssetResult::NoWork);
-            }
-            if status != "processed" {
-                return Err(format!("unexpected texture result status: {status}"));
-            }
-            Ok(AssetResult::Processed {
-                description: steps,
-                output,
-            })
+        crate::AssetKind::Texture => {
+            crate::process_texture_data(relative_path, content, &settings.tex, level)
         }
-        Some(crate::AssetKind::Animation) => {
-            if settings.hkx_optimize == 0 {
-                return Ok(AssetResult::Skipped);
-            }
-            let optimize_type = if dry_run { 1 } else { settings.hkx_optimize };
-            let (status, steps, output) = crate::process_animation_data(
-                relative_path,
-                Path::new("data"),
-                settings.hkx_target,
-                optimize_type,
-                content,
-            )?;
-            if status == "dry_run" {
-                return Ok(AssetResult::Planned {
-                    kind: crate::AssetKind::Animation,
-                    description: steps,
-                });
-            }
-            if status == "no_work" {
-                return Ok(AssetResult::NoWork);
-            }
-            if status != "processed" {
-                return Err(format!("unexpected animation result status: {status}"));
-            }
-            Ok(AssetResult::Processed {
-                description: format!(
-                    "convert animation to {}",
-                    crate::game_display_name(settings.hkx_target).unwrap_or("selected game")
-                ),
-                output,
-            })
-        }
-        None => Ok(AssetResult::Skipped),
+        crate::AssetKind::Animation => crate::process_animation_data(
+            relative_path,
+            Path::new("data"),
+            settings.hkx_target,
+            level,
+            content,
+        ),
     }
 }
 
@@ -163,8 +111,8 @@ pub(super) fn add_plugin_info(
         }
         let contents = fs::read(&path)
             .map_err(|error| format!("failed to read plugin {}: {error}", path.display()))?;
-        headparts.extend(crate::esp::list_headparts_bytes(&contents));
-        landscapes.extend(crate::esp::list_landscape_textures_bytes(&contents));
+        headparts.extend(bethutil::esp::list_headparts_bytes(&contents));
+        landscapes.extend(bethutil::esp::list_landscape_textures_bytes(&contents));
     }
     headparts.sort_unstable();
     headparts.dedup();

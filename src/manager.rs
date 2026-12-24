@@ -14,7 +14,7 @@ use bethutil::bsa::{
     list_archives, plugins_loading_archive, remake_dummy_plugins,
 };
 
-use crate::profile::{ArchiveJobOperation, QuickTask};
+use crate::profile::{ArchiveJobOperation, FilePatternKind, OptimizationMode, QuickTask};
 use crate::{RuntimePerFileSettings, RuntimeProfile};
 
 mod archive;
@@ -25,9 +25,9 @@ mod preview_format;
 mod rules;
 mod run;
 use archive::{pack_settings, process_archive, process_loose_file};
+pub(crate) use assets::AssetResult;
 use assets::{
-    AssetResult, add_plugin_info, collect_files, is_archive, path_bytes, process_asset,
-    relative_path,
+    add_plugin_info, collect_files, is_archive, path_bytes, process_asset, relative_path,
 };
 use packing::{pack_directory, unpack_directory};
 use preview::preview_job_with_progress as build_preview_with_progress;
@@ -45,15 +45,6 @@ pub(super) fn preview_job_with_progress(
     on_progress: impl FnMut(PreviewProgress),
 ) -> Result<JobPreview, String> {
     build_preview_with_progress(inputs, profile, quick_task, on_progress)
-}
-
-#[cfg(test)]
-pub(super) fn preview_job(
-    inputs: &[PathBuf],
-    profile: &RuntimeProfile,
-    quick_task: Option<QuickTask>,
-) -> Result<JobPreview, String> {
-    preview::preview_job(inputs, profile, quick_task)
 }
 
 pub(super) fn validate_profile_rules(settings: Vec<RuntimePerFileSettings>) -> Result<(), String> {
@@ -368,16 +359,6 @@ pub(super) fn report_error(message: &str) {
 
 pub(super) fn run(input_path: PathBuf, profile: RuntimeProfile) -> Result<(), String> {
     run::run(input_path, profile)
-}
-
-#[cfg(test)]
-pub(super) fn run_job(
-    inputs: &[PathBuf],
-    profile: RuntimeProfile,
-    quick_task: Option<QuickTask>,
-    observer: impl FnMut(RunEvent),
-) -> Result<RunReport, String> {
-    run::run_job(inputs, profile, quick_task, observer)
 }
 
 pub(super) fn run_job_cancellable(

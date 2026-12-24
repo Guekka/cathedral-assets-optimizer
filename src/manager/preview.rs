@@ -96,15 +96,6 @@ fn record_asset_preview(
     }
 }
 
-#[cfg(test)]
-pub(super) fn preview_job(
-    inputs: &[PathBuf],
-    profile: &RuntimeProfile,
-    quick_task: Option<QuickTask>,
-) -> Result<JobPreview, String> {
-    preview_job_with_progress(inputs, profile, quick_task, |_| {})
-}
-
 pub(super) fn preview_job_with_progress(
     inputs: &[PathBuf],
     profile: &RuntimeProfile,
@@ -114,9 +105,7 @@ pub(super) fn preview_job_with_progress(
     if inputs.is_empty() {
         return Err("Choose at least one mod folder before previewing.".to_owned());
     }
-    let game = crate::game_from_code(profile.target_game)
-        .ok_or_else(|| format!("unknown target game: {}", profile.target_game))?;
-    let bsa_settings = bsa_settings_for_profile(game, profile);
+    let bsa_settings = bsa_settings_for_profile(profile.target_game, profile);
     let rules = compile_rules(profile.per_file_settings.clone())?;
     if rules.is_empty() {
         return Err("CAO run config must include a base per-file rule".to_owned());
@@ -141,7 +130,7 @@ pub(super) fn preview_job_with_progress(
             path: mod_path.clone(),
         });
         preview.files.included_mods.push(root.display().to_string());
-        let pack_preview = if profile.bsa_operation == 1 {
+        let pack_preview = if profile.bsa_operation == ArchiveJobOperation::Create {
             Some(
                 bethutil::bsa::preview(&pack_settings(root, profile, &bsa_settings, &rules))
                     .map_err(|error| {
@@ -162,7 +151,7 @@ pub(super) fn preview_job_with_progress(
                 .cloned()
                 .collect::<std::collections::HashSet<_>>()
         });
-        let archives_to_extract = if profile.bsa_operation == 2 {
+        let archives_to_extract = if profile.bsa_operation == ArchiveJobOperation::Extract {
             list_archives(root, &bsa_settings)
                 .into_iter()
                 .collect::<std::collections::HashSet<_>>()
@@ -356,7 +345,7 @@ pub(super) fn preview_job_with_progress(
             );
         }
 
-        if profile.bsa_operation == 1 {
+        if profile.bsa_operation == ArchiveJobOperation::Create {
             let pack_preview = pack_preview
                 .as_ref()
                 .expect("pack preview exists for archive creation jobs");
@@ -410,7 +399,8 @@ pub(super) fn preview_job_with_progress(
             }
         }
 
-        if profile.bsa_operation == 2 && !archives_to_extract.is_empty() {
+        if profile.bsa_operation == ArchiveJobOperation::Extract && !archives_to_extract.is_empty()
+        {
             preview.processing.side_effects.push(SideEffect {
                 kind: SideEffectKind::RemoveExtractedArchives,
                 count: Some(archives_to_extract.len()),
