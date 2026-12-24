@@ -175,7 +175,15 @@ pub(super) fn settings_from_file(path: &Path) -> Settings {
     settings_from_file_checked(path).unwrap_or_else(|_| default_settings())
 }
 
-fn lock_settings(path: &Path) -> Result<fs::File, String> {
+struct SettingsLock(fs::File);
+
+impl Drop for SettingsLock {
+    fn drop(&mut self) {
+        let _ = FileExt::unlock(&self.0);
+    }
+}
+
+fn lock_settings(path: &Path) -> Result<SettingsLock, String> {
     let lock = fs::OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -185,7 +193,7 @@ fn lock_settings(path: &Path) -> Result<fs::File, String> {
         .map_err(|error| format!("Failed to open CAO settings lock: {error}"))?;
     lock.lock_exclusive()
         .map_err(|error| format!("Failed to lock CAO settings: {error}"))?;
-    Ok(lock)
+    Ok(SettingsLock(lock))
 }
 
 fn settings_from_file_unlocked(path: &Path) -> Result<Settings, String> {
@@ -213,11 +221,9 @@ fn settings_from_file_unlocked(path: &Path) -> Result<Settings, String> {
 }
 
 pub(super) fn settings_from_file_checked(path: &Path) -> Result<Settings, String> {
-    let lock = lock_settings(path)?;
+    let _lock = lock_settings(path)?;
     recover_settings(path)?;
-    let settings = settings_from_file_unlocked(path)?;
-    FileExt::unlock(&lock).map_err(|error| format!("Failed to unlock CAO settings: {error}"))?;
-    Ok(settings)
+    settings_from_file_unlocked(path)
 }
 
 pub(crate) fn profile_names_for_gui() -> Result<Vec<String>, String> {
@@ -415,14 +421,13 @@ pub(super) fn edit_settings<T>(
     edit: impl FnOnce(&mut Settings) -> Result<T, String>,
 ) -> Result<T, String> {
     let path = settings_path();
-    let lock = lock_settings(&path)?;
+    let _lock = lock_settings(&path)?;
     recover_settings(&path)?;
     let mut settings = settings_from_file_unlocked(&path)?;
     let result = edit(&mut settings)?;
     settings.validate()?;
     settings.validate_profiles()?;
     write_settings_file(&path, &settings)?;
-    FileExt::unlock(&lock).map_err(|error| format!("Failed to unlock CAO settings: {error}"))?;
     Ok(result)
 }
 

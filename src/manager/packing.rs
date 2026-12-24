@@ -25,36 +25,22 @@ pub(super) fn pack_directory(
             total: None,
             path: Some(archive_path.display().to_string()),
         });
-        archive
-            .write_to_path(&archive_path)
-            .map_err(|error| error.to_string())?;
-        let written = match Archive::open(&archive_path) {
-            Ok(written) => written,
-            Err(error) => {
-                let cleanup = match fs::remove_file(&archive_path) {
-                    Ok(()) => "the rejected archive was removed".to_owned(),
-                    Err(cleanup_error) if cleanup_error.kind() == io::ErrorKind::NotFound => {
-                        "the rejected archive was already absent".to_owned()
-                    }
-                    Err(cleanup_error) => {
-                        format!("the rejected archive could not be removed: {cleanup_error}")
-                    }
-                };
-                record_outcome(
-                    report,
-                    observer,
-                    RunItemOutcome {
-                        path: archive_path.display().to_string(),
-                        kind: WorkItemKind::ArchiveCreation,
-                        status: WorkStatus::Failed,
-                        message: Some(format!(
-                            "archive verification failed: {error}; {cleanup}; original loose files were kept"
-                        )),
-                    },
-                );
-                continue;
-            }
-        };
+        if let Err(error) = write_archive_atomic(&archive, &archive_path) {
+            record_outcome(
+                report,
+                observer,
+                RunItemOutcome {
+                    path: archive_path.display().to_string(),
+                    kind: WorkItemKind::ArchiveCreation,
+                    status: WorkStatus::Failed,
+                    message: Some(format!(
+                        "archive verification failed: {error}; original loose files were kept"
+                    )),
+                },
+            );
+            continue;
+        }
+        let written = Archive::open(&archive_path).map_err(|error| error.to_string())?;
         if profile.bsa_remove_files {
             let paths = written
                 .files()

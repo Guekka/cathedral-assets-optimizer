@@ -297,62 +297,112 @@ pub(super) fn toggle_mod_folder(window: &MainWindow, path: &str) {
     update_scope_summary(window);
 }
 
+struct PreparedLaunch {
+    job: JobDraft,
+    profile: crate::RuntimeProfile,
+    inputs: Vec<PathBuf>,
+}
+
+fn prepare_launch(
+    window: &MainWindow,
+    job: JobDraft,
+    persist_custom_profile: bool,
+) -> Result<PreparedLaunch, String> {
+    save_run_context(window)?;
+    if persist_custom_profile && job.quick_task.is_none() {
+        profile::save_profile_for_job(
+            &job.profile_name,
+            &job.profile_name,
+            job.target_game,
+            job.operations.clone(),
+        )?;
+    }
+    let profile = runtime_profile(&job)?;
+    let inputs = job.scope.folders();
+    window.set_included_mods_summary(job.scope.summary().into());
+    Ok(PreparedLaunch {
+        job,
+        profile,
+        inputs,
+    })
+}
+
+fn begin_preview(
+    window: &MainWindow,
+    workflow_window: &WorkflowWindow,
+    job: &JobDraft,
+    preview_only: bool,
+    show_workflow_window: bool,
+) {
+    window.set_busy(true);
+    window.set_status_message(if preview_only {
+        "Starting read-only preview…".into()
+    } else {
+        format!("Building a final {} preview…", job_task_label(job)).into()
+    });
+    workflow_window.set_busy(true);
+    workflow_window.set_in_run(false);
+    workflow_window.set_progress_fraction(0.0);
+    workflow_window.set_preview_summary(if preview_only {
+        "Scanning selected mod folder(s)…".into()
+    } else {
+        "Rechecking the selected files…".into()
+    });
+    workflow_window.set_preview_details(if preview_only {
+        "Read-only preview in progress. No files will be changed.".into()
+    } else {
+        "Read-only review in progress. No files will be changed until you confirm Run.".into()
+    });
+    workflow_window.set_processing_summary(if preview_only {
+        "Building the processing plan…".into()
+    } else {
+        "Checking the final processing plan before confirmation…".into()
+    });
+    workflow_window.set_rule_impact_summary("Rule impact will appear after the scan.".into());
+    workflow_window.set_impact_summary(if preview_only {
+        "No files will be changed by Preview.".into()
+    } else {
+        "No files will be changed during this review.".into()
+    });
+    workflow_window.set_selected_rule_summary("Rule examples will appear after the scan.".into());
+    workflow_window.set_example_paths(ModelRc::new(VecModel::from(Vec::<SharedString>::new())));
+    workflow_window.set_run_context_summary(job_context_summary(job, preview_only).into());
+    workflow_window.set_status_message(if preview_only {
+        "Scanning files for a read-only preview…".into()
+    } else {
+        "Reviewing the final run plan…".into()
+    });
+    window.set_rule_impact_summary("Building preview…".into());
+    if show_workflow_window {
+        let _ = workflow_window.show();
+    }
+}
+
 pub(super) fn launch_preview(
     window: &MainWindow,
     workflow_window: &WorkflowWindow,
     sender: &Sender<UiEvent>,
     show_workflow_window: bool,
 ) {
-    let job = match make_job(window) {
-        Ok(job) => job,
+    let PreparedLaunch {
+        job,
+        profile,
+        inputs,
+    } = match make_job(window).and_then(|job| prepare_launch(window, job, false)) {
+        Ok(prepared) => prepared,
         Err(error) => {
             window.set_status_message(error.into());
             return;
         }
     };
-    let runtime_profile = match runtime_profile(&job) {
-        Ok(profile) => profile,
-        Err(error) => {
-            window.set_status_message(error.into());
-            return;
-        }
-    };
-    if let Err(error) = save_run_context(window) {
-        window.set_status_message(error.into());
-        return;
-    }
-    let input_paths = job.scope.folders();
     let quick_task = job.quick_task;
-    window.set_included_mods_summary(job.scope.summary().into());
-    window.set_busy(true);
-    window.set_status_message("Starting read-only preview…".into());
-    workflow_window.set_busy(true);
-    workflow_window.set_in_run(false);
-    workflow_window.set_progress_fraction(0.0);
-    workflow_window.set_preview_summary("Scanning selected mod folder(s)…".into());
-    workflow_window
-        .set_preview_details("Read-only preview in progress. No files will be changed.".into());
-    workflow_window.set_processing_summary("Building the processing plan…".into());
-    workflow_window.set_rule_impact_summary("Rule impact will appear after the scan.".into());
-    workflow_window.set_impact_summary("No files will be changed by Preview.".into());
-    workflow_window.set_selected_rule_summary("Rule examples will appear after the scan.".into());
-    workflow_window.set_example_paths(ModelRc::new(VecModel::from(Vec::<SharedString>::new())));
-    workflow_window.set_run_context_summary(job_context_summary(&job, true).into());
-    workflow_window.set_status_message("Scanning files for a read-only preview…".into());
-    window.set_rule_impact_summary("Building preview…".into());
-    if show_workflow_window {
-        let _ = workflow_window.show();
-    }
+    begin_preview(window, workflow_window, &job, true, show_workflow_window);
     let sender = sender.clone();
     thread::spawn(move || {
-        let result = manager::preview_job_with_progress(
-            &input_paths,
-            &runtime_profile,
-            quick_task,
-            |progress| {
+        let result =
+            manager::preview_job_with_progress(&inputs, &profile, quick_task, |progress| {
                 let _ = sender.send(UiEvent::PreviewProgress(progress));
-            },
-        );
+            });
         let _ = sender.send(UiEvent::PreviewFinished(result));
     });
 }
@@ -400,64 +450,30 @@ pub(super) fn launch_run(
     {
         return;
     }
-    if let Err(error) = save_run_context(window) {
-        window.set_status_message(error.into());
-        return;
-    }
-    if job.quick_task.is_none()
-        && let Err(error) = profile::save_profile_for_job(
-            &job.profile_name,
-            &job.profile_name,
-            job.target_game,
-            job.operations.clone(),
-        )
-    {
-        window.set_status_message(error.into());
-        return;
-    }
-    let runtime_profile = match runtime_profile(&job) {
-        Ok(profile) => profile,
+    let PreparedLaunch {
+        job,
+        profile,
+        inputs,
+    } = match prepare_launch(window, job, true) {
+        Ok(prepared) => prepared,
         Err(error) => {
             window.set_status_message(error.into());
             return;
         }
     };
-    let input_paths = job.scope.folders();
     let quick_task = job.quick_task;
-    window.set_included_mods_summary(job.scope.summary().into());
-    window.set_busy(true);
-    window.set_status_message(format!("Building a final {} preview…", job_task_label(&job)).into());
-    workflow_window.set_busy(true);
-    workflow_window.set_in_run(false);
-    workflow_window.set_progress_fraction(0.0);
-    workflow_window.set_run_context_summary(job_context_summary(&job, false).into());
-    workflow_window.set_preview_summary("Rechecking the selected files…".into());
-    workflow_window.set_preview_details(
-        "Read-only review in progress. No files will be changed until you confirm Run.".into(),
-    );
-    workflow_window
-        .set_processing_summary("Checking the final processing plan before confirmation…".into());
-    workflow_window.set_rule_impact_summary("Rule impact will appear after the scan.".into());
-    workflow_window.set_impact_summary("No files will be changed during this review.".into());
-    workflow_window.set_selected_rule_summary("Rule examples will appear after the scan.".into());
-    workflow_window.set_example_paths(ModelRc::new(VecModel::from(Vec::<SharedString>::new())));
-    workflow_window.set_status_message("Reviewing the final run plan…".into());
-    let _ = workflow_window.show();
+    begin_preview(window, workflow_window, &job, false, true);
     let sender = sender.clone();
     thread::spawn(move || {
-        let result = manager::preview_job_with_progress(
-            &input_paths,
-            &runtime_profile,
-            quick_task,
-            |progress| {
+        let result =
+            manager::preview_job_with_progress(&inputs, &profile, quick_task, |progress| {
                 let _ = sender.send(UiEvent::PreviewProgress(progress));
-            },
-        );
+            });
         let _ = sender.send(UiEvent::RunPreviewReady {
             result: Box::new(result),
             job,
-            input_paths,
-            runtime_profile,
+            input_paths: inputs,
+            runtime_profile: profile,
         });
     });
 }

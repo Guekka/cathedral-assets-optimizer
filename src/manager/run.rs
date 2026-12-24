@@ -3,11 +3,12 @@ use super::*;
 fn run_mod(
     root: &Path,
     profile: &mut RuntimeProfile,
-    plan: &RunPlan<'_>,
+    quick_task: Option<QuickTask>,
+    cancellation: &AtomicBool,
     report: &mut RunReport,
     observer: &mut dyn FnMut(RunEvent),
 ) -> Result<(), String> {
-    if plan.cancellation.load(Ordering::Acquire) {
+    if cancellation.load(Ordering::Acquire) {
         return Ok(());
     }
     let mod_path = root.display().to_string();
@@ -15,12 +16,20 @@ fn run_mod(
         mod_path: mod_path.clone(),
         stage: RunStage::Preparing,
     });
+    let bsa_settings = bsa_settings_for_profile(profile.target_game, profile);
     if !matches!(
-        plan.quick_task,
+        quick_task,
         Some(QuickTask::ExtractBsa | QuickTask::CreateBsa)
     ) {
-        add_plugin_info(root, profile, plan.bsa_settings)?;
+        add_plugin_info(root, profile, &bsa_settings)?;
     }
+    let rules = compile_job_rules(profile)?;
+    let plan = RunPlan {
+        bsa_settings: &bsa_settings,
+        rules: &rules,
+        quick_task,
+        cancellation,
+    };
     let archive_operation = profile.bsa_operation;
     if archive_operation == ArchiveJobOperation::Extract {
         observer(RunEvent::StageChanged {
@@ -47,10 +56,10 @@ fn run_mod(
                 );
             }
         } else {
-            match unpack_directory(root, plan.bsa_settings, plan.cancellation, report, observer) {
-                Ok(count) => log(0, &format!("Extracted {count} archives")),
-                Err(error) => log(1, &format!("Failed to extract archives: {error}")),
-            }
+            let count =
+                unpack_directory(root, plan.bsa_settings, plan.cancellation, report, observer)
+                    .map_err(|error| format!("Failed to extract archives: {error}"))?;
+            log(0, &format!("Extracted {count} archives"));
         }
         if plan.quick_task == Some(QuickTask::ExtractBsa) {
             return Ok(());
@@ -159,43 +168,42 @@ pub(super) fn run(input_path: PathBuf, mut profile: RuntimeProfile) -> Result<()
     let mut report = RunReport::default();
     let mut observer = |_| {};
     let cancellation = AtomicBool::new(false);
-    let result = (|| {
-        let bsa_settings = bsa_settings_for_profile(profile.target_game, &profile);
-        let rules = compile_rules(profile.per_file_settings.clone())?;
-        if rules.is_empty() {
-            return Err("CAO run config must include a base per-file rule".to_owned());
-        }
-        let plan = RunPlan {
-            bsa_settings: &bsa_settings,
-            rules: &rules,
-            quick_task: None,
-            cancellation: &cancellation,
-        };
-        match profile.optimization_mode {
-            OptimizationMode::SingleMod => {
-                run_mod(&input_path, &mut profile, &plan, &mut report, &mut observer)
-            }
-            OptimizationMode::SeveralMods => {
-                log(
-                    0,
-                    &format!("Processing several mods in {}", input_path.display()),
-                );
-                for entry in fs::read_dir(&input_path)
-                    .map_err(|error| format!("failed to enumerate mod directories: {error}"))?
+    let result = (|| match profile.optimization_mode {
+        OptimizationMode::SingleMod => run_mod(
+            &input_path,
+            &mut profile,
+            None,
+            &cancellation,
+            &mut report,
+            &mut observer,
+        ),
+        OptimizationMode::SeveralMods => {
+            log(
+                0,
+                &format!("Processing several mods in {}", input_path.display()),
+            );
+            for entry in fs::read_dir(&input_path)
+                .map_err(|error| format!("failed to enumerate mod directories: {error}"))?
+            {
+                let entry = entry.map_err(|error| format!("failed to read mod entry: {error}"))?;
+                let path = entry.path();
+                if !fs::metadata(&path)
+                    .map_err(|error| format!("failed to inspect mod entry: {error}"))?
+                    .is_dir()
                 {
-                    let entry =
-                        entry.map_err(|error| format!("failed to read mod entry: {error}"))?;
-                    let path = entry.path();
-                    if !fs::metadata(&path)
-                        .map_err(|error| format!("failed to inspect mod entry: {error}"))?
-                        .is_dir()
-                    {
-                        continue;
-                    }
-                    run_mod(&path, &mut profile, &plan, &mut report, &mut observer)?;
+                    continue;
                 }
-                Ok(())
+                let mut mod_profile = profile.clone();
+                run_mod(
+                    &path,
+                    &mut mod_profile,
+                    None,
+                    &cancellation,
+                    &mut report,
+                    &mut observer,
+                )?;
             }
+            Ok(())
         }
     })();
     log(
@@ -222,28 +230,24 @@ pub(super) fn run_job_cancellable(
     if inputs.is_empty() {
         return Err("Choose at least one mod folder before processing.".to_owned());
     }
-    let bsa_settings = bsa_settings_for_profile(profile.target_game, &profile);
-    let rules = compile_rules(profile.per_file_settings.clone())?;
-    if rules.is_empty() {
-        return Err("CAO run config must include a base per-file rule".to_owned());
-    }
-
     let started = std::time::Instant::now();
     let mut report = RunReport::default();
     profile.optimization_mode = OptimizationMode::SingleMod;
-    let plan = RunPlan {
-        bsa_settings: &bsa_settings,
-        rules: &rules,
-        quick_task,
-        cancellation: &cancellation,
-    };
     for input in inputs {
+        let mut mod_profile = profile.clone();
         if cancellation.load(Ordering::Acquire) {
             report.cancelled = true;
             break;
         }
         log(0, &format!("Processing mod: {}", input.display()));
-        if let Err(error) = run_mod(input, &mut profile, &plan, &mut report, &mut observer) {
+        if let Err(error) = run_mod(
+            input,
+            &mut mod_profile,
+            quick_task,
+            &cancellation,
+            &mut report,
+            &mut observer,
+        ) {
             record_outcome(
                 &mut report,
                 &mut observer,

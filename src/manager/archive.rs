@@ -19,8 +19,14 @@ fn mark_bad_archive(path: &Path) -> Result<PathBuf, String> {
 }
 
 pub(super) fn write_archive_atomic(archive: &Archive, path: &Path) -> Result<(), String> {
+    static NEXT_TEMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let suffix = format!(
+        "{}.{}",
+        std::process::id(),
+        NEXT_TEMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    );
     let mut temp = path.file_name().unwrap_or_default().to_os_string();
-    temp.push(".tmp");
+    temp.push(format!(".tmp.{suffix}"));
     let temp_path = path.with_file_name(temp);
     let _ = fs::remove_file(&temp_path);
     archive
@@ -40,8 +46,24 @@ pub(super) fn write_archive_atomic(archive: &Archive, path: &Path) -> Result<(),
             "archive verification failed: {error}; {cleanup}; the source archive was kept"
         ));
     }
-    if cfg!(windows) && path.exists() {
-        fs::remove_file(path).map_err(|error| error.to_string())?;
+    #[cfg(windows)]
+    if path.exists() {
+        let mut backup = path.file_name().unwrap_or_default().to_os_string();
+        backup.push(format!(".bak.{suffix}"));
+        let backup_path = path.with_file_name(backup);
+        fs::rename(path, &backup_path).map_err(|error| error.to_string())?;
+        if let Err(error) = fs::rename(&temp_path, path) {
+            let restore = fs::rename(&backup_path, path);
+            return Err(match restore {
+                Ok(()) => format!("failed to publish verified archive: {error}"),
+                Err(restore_error) => format!(
+                    "failed to publish verified archive ({error}) and restore source ({restore_error}); backup remains at {}",
+                    backup_path.display()
+                ),
+            });
+        }
+        fs::remove_file(&backup_path).map_err(|error| error.to_string())?;
+        return Ok(());
     }
     fs::rename(&temp_path, path).map_err(|error| error.to_string())
 }
@@ -171,6 +193,16 @@ pub(super) fn process_archive(
         };
     }
     let changed = summary.files_changed || summary.version != original_version;
+    if failed_assets > 0 && !profile.dry_run {
+        return RunItemOutcome {
+            path,
+            kind,
+            status: WorkStatus::Failed,
+            message: Some(format!(
+                "archive was not changed because {failed_assets} member(s) failed"
+            )),
+        };
+    }
     if profile.dry_run {
         return if planned_assets > 0 || changed {
             RunItemOutcome {
@@ -227,16 +259,7 @@ pub(super) fn process_archive(
             };
         }
     }
-    if failed_assets > 0 {
-        RunItemOutcome {
-            path,
-            kind,
-            status: WorkStatus::Failed,
-            message: Some(format!(
-                "archive handled, but {failed_assets} member(s) failed; {processed_assets} member(s) changed"
-            )),
-        }
-    } else if changed {
+    if changed {
         RunItemOutcome {
             path,
             kind,

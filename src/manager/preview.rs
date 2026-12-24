@@ -99,27 +99,30 @@ fn record_asset_preview(
 pub(super) fn preview_job_with_progress(
     inputs: &[PathBuf],
     profile: &RuntimeProfile,
-    _quick_task: Option<QuickTask>,
+    quick_task: Option<QuickTask>,
     mut on_progress: impl FnMut(PreviewProgress),
 ) -> Result<JobPreview, String> {
     if inputs.is_empty() {
         return Err("Choose at least one mod folder before previewing.".to_owned());
     }
-    let bsa_settings = bsa_settings_for_profile(profile.target_game, profile);
-    let rules = compile_rules(profile.per_file_settings.clone())?;
-    if rules.is_empty() {
-        return Err("CAO run config must include a base per-file rule".to_owned());
-    }
-
     let mut preview = JobPreview::default();
-    preview
-        .files
-        .rule_impacts
-        .resize_with(rules.len(), RuleImpact::default);
     for (mod_index, root) in inputs.iter().enumerate() {
         if !root.is_dir() {
             return Err(format!("Input folder does not exist: {}", root.display()));
         }
+        let mut profile = profile.clone();
+        let bsa_settings = bsa_settings_for_profile(profile.target_game, &profile);
+        if !matches!(
+            quick_task,
+            Some(QuickTask::ExtractBsa | QuickTask::CreateBsa)
+        ) {
+            add_plugin_info(root, &mut profile, &bsa_settings)?;
+        }
+        let (_, rules) = prepare_job(&profile)?;
+        preview
+            .files
+            .rule_impacts
+            .resize_with(rules.len(), RuleImpact::default);
         let mod_path = root.display().to_string();
         on_progress(PreviewProgress {
             mod_index: mod_index + 1,
@@ -132,7 +135,7 @@ pub(super) fn preview_job_with_progress(
         preview.files.included_mods.push(root.display().to_string());
         let pack_preview = if profile.bsa_operation == ArchiveJobOperation::Create {
             Some(
-                bethutil::bsa::preview(&pack_settings(root, profile, &bsa_settings, &rules))
+                bethutil::bsa::preview(&pack_settings(root, &profile, &bsa_settings, &rules))
                     .map_err(|error| {
                         format!(
                             "failed to preview archive creation in {}: {error}",

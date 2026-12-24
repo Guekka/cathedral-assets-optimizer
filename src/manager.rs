@@ -24,7 +24,7 @@ mod preview;
 mod preview_format;
 mod rules;
 mod run;
-use archive::{pack_settings, process_archive, process_loose_file};
+use archive::{pack_settings, process_archive, process_loose_file, write_archive_atomic};
 pub(crate) use assets::AssetResult;
 use assets::{
     add_plugin_info, collect_files, is_archive, path_bytes, process_asset, relative_path,
@@ -65,6 +65,21 @@ fn bsa_settings_for_profile(game: bethutil::Game, profile: &RuntimeProfile) -> B
         settings.max_size = u64::from(profile.bsa_max_size_mb) * MEBIBYTE;
     }
     settings
+}
+
+fn compile_job_rules(profile: &RuntimeProfile) -> Result<Vec<CompiledRule>, String> {
+    let rules = compile_rules(profile.per_file_settings.clone())?;
+    if rules.is_empty() {
+        return Err("CAO run config must include a base per-file rule".to_owned());
+    }
+    Ok(rules)
+}
+
+fn prepare_job(profile: &RuntimeProfile) -> Result<(BsaSettings, Vec<CompiledRule>), String> {
+    Ok((
+        bsa_settings_for_profile(profile.target_game, profile),
+        compile_job_rules(profile)?,
+    ))
 }
 
 #[derive(Clone)]
@@ -376,8 +391,8 @@ mod tests {
     use std::path::Path;
 
     use super::{
-        BsaSettings, RuleImpact, bsa_settings_for_profile, compile_rules, explain_rule_for_path,
-        record_rule_impact,
+        BsaSettings, RuleImpact, WorkStatus, bsa_settings_for_profile, compile_rules,
+        explain_rule_for_path, process_archive, record_rule_impact,
     };
 
     #[test]
@@ -395,6 +410,38 @@ mod tests {
             bsa_settings_for_profile(game, &profile).max_size,
             1536 * 1024 * 1024
         );
+    }
+
+    #[test]
+    fn archive_member_failure_does_not_commit_partial_changes() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("broken.bsa");
+        let version = bethutil::bsa::ArchiveVersion::Sse;
+        let kind = bethutil::bsa::ArchiveType::Standard;
+        let mut archive = bethutil::bsa::Archive::new(version, kind);
+        archive
+            .insert(
+                b"meshes/broken.nif",
+                bethutil::bsa::ArchiveFile::from_contents(version, kind, b"not a nif").unwrap(),
+            )
+            .unwrap();
+        archive.write_to_path(&path).unwrap();
+        let original = std::fs::read(&path).unwrap();
+
+        let mut profile = crate::profile::default_runtime_profile().unwrap();
+        let mut fallback = profile.per_file_settings.pop().unwrap();
+        fallback.nif_optimize = crate::OptimizationLevel::Optimize;
+        profile.per_file_settings = vec![fallback];
+        let rules = compile_rules(profile.per_file_settings.clone()).unwrap();
+        let outcome = process_archive(
+            &path,
+            &profile,
+            &bsa_settings_for_profile(bethutil::Game::Sse, &profile),
+            &rules,
+        );
+
+        assert_eq!(outcome.status, WorkStatus::Failed);
+        assert_eq!(std::fs::read(path).unwrap(), original);
     }
 
     #[test]
